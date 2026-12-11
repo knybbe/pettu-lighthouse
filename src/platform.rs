@@ -1,0 +1,90 @@
+//! Tiny platform bridge: console logging, persistent storage and URL query
+//! parameters. On the web these call functions registered by the `pettu`
+//! miniquad JS plugin in web/index.html; natively they use stdout, a file and
+//! environment variables.
+
+#[cfg(target_arch = "wasm32")]
+mod imp {
+    #[link(wasm_import_module = "env")]
+    extern "C" {
+        fn pettu_log(ptr: *const u8, len: u32);
+        fn pettu_store_set(kptr: *const u8, klen: u32, vptr: *const u8, vlen: u32);
+        fn pettu_store_get(kptr: *const u8, klen: u32, buf: *mut u8, buf_len: u32) -> i32;
+        fn pettu_query_int(kptr: *const u8, klen: u32) -> i32;
+        fn pettu_ready();
+    }
+
+    /// Lets the JS plugin loader verify the plugin is used by this crate.
+    #[no_mangle]
+    pub extern "C" fn pettu_crate_version() -> u32 {
+        1
+    }
+
+    pub fn log(s: &str) {
+        unsafe { pettu_log(s.as_ptr(), s.len() as u32) }
+    }
+
+    pub fn store_set(key: &str, val: &str) {
+        unsafe { pettu_store_set(key.as_ptr(), key.len() as u32, val.as_ptr(), val.len() as u32) }
+    }
+
+    pub fn store_get(key: &str) -> Option<String> {
+        let mut buf = vec![0u8; 256];
+        let n = unsafe { pettu_store_get(key.as_ptr(), key.len() as u32, buf.as_mut_ptr(), buf.len() as u32) };
+        if n < 0 {
+            return None;
+        }
+        buf.truncate(n as usize);
+        String::from_utf8(buf).ok()
+    }
+
+    pub fn query_int(key: &str) -> Option<i32> {
+        let v = unsafe { pettu_query_int(key.as_ptr(), key.len() as u32) };
+        (v >= 0).then_some(v)
+    }
+
+    pub fn ready() {
+        unsafe { pettu_ready() }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod imp {
+    use std::path::PathBuf;
+
+    fn store_path(key: &str) -> PathBuf {
+        let base = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+            .unwrap_or_else(std::env::temp_dir);
+        base.join("pettu-lighthouse").join(format!("{key}.txt"))
+    }
+
+    pub fn log(s: &str) {
+        println!("{s}");
+    }
+
+    pub fn store_set(key: &str, val: &str) {
+        let p = store_path(key);
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(p, val);
+    }
+
+    pub fn store_get(key: &str) -> Option<String> {
+        std::fs::read_to_string(store_path(key)).ok()
+    }
+
+    /// `PETTU_DEBUG=1`, `PETTU_LEVEL=3` etc.
+    pub fn query_int(key: &str) -> Option<i32> {
+        std::env::var(format!("PETTU_{}", key.to_uppercase()))
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|v: &i32| *v >= 0)
+    }
+
+    pub fn ready() {}
+}
+
+pub use imp::{log, query_int, ready, store_get, store_set};

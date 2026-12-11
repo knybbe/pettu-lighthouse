@@ -1,0 +1,7 @@
+target/
+site/
+node_modules/
+tests/e2e/shots/
+tests/e2e/test-results/
+notes/*.log
+notes/*.pid

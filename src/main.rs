@@ -1,0 +1,892 @@
+//! Pettu Lighthouse — guide boats through a stormy archipelago night.
+
+mod audio;
+mod levels;
+mod platform;
+mod render;
+mod sim;
+mod ui;
+
+use macroquad::prelude::*;
+
+use audio::{Audio, Sfx};
+use levels::{level, LEVEL_COUNT, LIGHTHOUSE};
+use render::{Effects, LightParams, Renderer, View};
+use sim::{Autopilot, BeamInput, BoatState, Outcome, SimEvent, World};
+use ui::{Align, Pointer, Ui, GOLD, INK, INK_DIM, RED};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+const GIT_SHA: &str = env!("PETTU_GIT_SHA");
+const SAVE_KEY: &str = "pettu-lighthouse-progress-v1";
+const MUTE_KEY: &str = "pettu-lighthouse-muted";
+/// World rect that must always be visible during play.
+const FOCUS: Rect = Rect { x: -4.0, y: -4.0, w: levels::CORE + 8.0, h: levels::CORE + 8.0 };
+
+fn window_conf() -> Conf {
+    Conf {
+        window_title: "Pettu Lighthouse".to_string(),
+        window_width: 1280,
+        window_height: 800,
+        high_dpi: true,
+        sample_count: 1,
+        ..Default::default()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Screen {
+    Title,
+    Map,
+    Level,
+}
+
+struct Progress {
+    stars: [u8; LEVEL_COUNT],
+}
+
+impl Progress {
+    fn load() -> Self {
+        let mut stars = [0u8; LEVEL_COUNT];
+        if let Some(s) = platform::store_get(SAVE_KEY) {
+            for (i, v) in s.trim().split(',').take(LEVEL_COUNT).enumerate() {
+                stars[i] = v.trim().parse::<u8>().unwrap_or(0).min(3);
+            }
+        }
+        Progress { stars }
+    }
+    fn save(&self) {
+        let s: Vec<String> = self.stars.iter().map(|v| v.to_string()).collect();
+        platform::store_set(SAVE_KEY, &s.join(","));
+    }
+    /// Highest unlocked level (1-based).
+    fn unlocked(&self) -> usize {
+        let done = self.stars.iter().take_while(|&&s| s > 0).count();
+        (done + 1).min(LEVEL_COUNT)
+    }
+}
+
+struct Pop {
+    at: Vec2,
+    t: f32,
+    text: &'static str,
+    color: Color,
+}
+
+struct Play {
+    world: World,
+    fx: Effects,
+    level_no: usize,
+    paused: bool,
+    intro_t: f32,
+    beam_travel: f32,
+    hint_t: f32,
+    shake: f32,
+    pops: Vec<Pop>,
+    log_t: f32,
+    end_t: f32,
+    result_logged: bool,
+    new_best: bool,
+}
+
+impl Play {
+    fn new(n: usize) -> Self {
+        Play {
+            world: World::new(level(n)),
+            fx: Effects::default(),
+            level_no: n,
+            paused: false,
+            intro_t: 0.0,
+            beam_travel: 0.0,
+            hint_t: 0.0,
+            shake: 0.0,
+            pops: Vec::new(),
+            log_t: 0.0,
+            end_t: 0.0,
+            result_logged: false,
+            new_best: false,
+        }
+    }
+}
+
+struct Demo {
+    world: World,
+    fx: Effects,
+    pilot: Autopilot,
+}
+
+impl Demo {
+    fn new() -> Self {
+        let mut l = level(2);
+        l.rain = 0.6;
+        Demo { world: World::new(l), fx: Effects::default(), pilot: Autopilot::new() }
+    }
+}
+
+struct App {
+    screen: Screen,
+    progress: Progress,
+    audio: Audio,
+    renderer: Renderer,
+    debug: bool,
+    jump: Option<usize>,
+    demo: Demo,
+    play: Option<Play>,
+    map_sel: usize,
+    press_at: Option<Vec2>,
+    last_mouse: Vec2,
+    pointer_aim: bool,
+    time: f32,
+    ready_sent: bool,
+    ui: Ui,
+    events: Vec<SimEvent>,
+    ui_sig: String,
+}
+
+fn dlog(debug: bool, json: &str) {
+    if debug {
+        platform::log(&format!("PETTU {json}"));
+    }
+}
+
+impl App {
+    fn new() -> Self {
+        let debug = platform::query_int("debug").unwrap_or(0) > 0;
+        let jump = platform::query_int("level").map(|v| (v as usize).clamp(1, LEVEL_COUNT));
+        let muted = platform::store_get(MUTE_KEY).is_some_and(|s| s.trim() == "1");
+        let progress = Progress::load();
+        let map_sel = progress.unlocked();
+        App {
+            screen: Screen::Title,
+            progress,
+            audio: Audio::new(muted),
+            renderer: Renderer::new(),
+            debug,
+            jump,
+            demo: Demo::new(),
+            play: None,
+            map_sel,
+            press_at: None,
+            last_mouse: vec2(-1.0, -1.0),
+            pointer_aim: false,
+            time: 0.0,
+            ready_sent: false,
+            ui: Ui::new(Pointer {
+                pos: Vec2::ZERO,
+                down: false,
+                pressed: false,
+                released: false,
+                press_at: None,
+                consumed: false,
+            }),
+            events: Vec::new(),
+            ui_sig: String::new(),
+        }
+    }
+
+    fn set_screen(&mut self, s: Screen) {
+        self.screen = s;
+        let level = self.play.as_ref().map(|p| p.level_no).unwrap_or(0);
+        let stars: Vec<String> = self.progress.stars.iter().map(|v| v.to_string()).collect();
+        let name = match s {
+            Screen::Title => "title",
+            Screen::Map => "map",
+            Screen::Level => "level",
+        };
+        dlog(
+            self.debug,
+            &format!(
+                r#"{{"ev":"state","screen":"{name}","level":{level},"unlocked":{},"stars":[{}]}}"#,
+                self.progress.unlocked(),
+                stars.join(",")
+            ),
+        );
+    }
+
+    /// Debug: export button rects (CSS px) whenever the set changes.
+    fn log_buttons(&mut self) {
+        let list: Vec<String> = self
+            .ui
+            .buttons
+            .iter()
+            .map(|(id, r)| format!(r#"{{"id":"{id}","x":{:.0},"y":{:.0},"w":{:.0},"h":{:.0}}}"#, r.x, r.y, r.w, r.h))
+            .collect();
+        let sig = list.join(",");
+        if sig != self.ui_sig {
+            dlog(true, &format!(r#"{{"ev":"ui","screen":"{:?}","buttons":[{sig}]}}"#, self.screen));
+            self.ui_sig = sig;
+        }
+    }
+
+    fn start_level(&mut self, n: usize) {
+        self.play = Some(Play::new(n));
+        self.map_sel = n;
+        self.pointer_aim = false;
+        self.audio.play(Sfx::Click);
+        self.set_screen(Screen::Level);
+    }
+
+    fn toggle_mute(&mut self) {
+        let m = !self.audio.muted;
+        self.audio.set_muted(m);
+        platform::store_set(MUTE_KEY, if m { "1" } else { "0" });
+        self.audio.play(Sfx::Click);
+    }
+
+    fn hud_h(&self) -> f32 {
+        (44.0 * self.ui.k + 12.0).round()
+    }
+
+    fn frame(&mut self) {
+        let dt = get_frame_time().min(0.05);
+        self.time += dt;
+        let sw = screen_width();
+        let sh = screen_height();
+        let dpi = screen_dpi_scale();
+        self.ui.dpi = dpi;
+        self.ui.k = (sw.min(sh) / 400.0).clamp(1.0, 1.35);
+        self.ui.warm_fonts();
+
+        // Pointer (touch is delivered as a simulated mouse by macroquad).
+        let (mx, my) = mouse_position();
+        let pressed = is_mouse_button_pressed(MouseButton::Left);
+        let released = is_mouse_button_released(MouseButton::Left);
+        if pressed {
+            self.press_at = Some(vec2(mx, my));
+        }
+        self.ui.p = Pointer {
+            pos: vec2(mx, my),
+            down: is_mouse_button_down(MouseButton::Left),
+            pressed,
+            released,
+            press_at: self.press_at,
+            consumed: false,
+        };
+
+        self.ui.buttons.clear();
+        clear_background(Color::new(0.016, 0.03, 0.068, 1.0));
+        match self.screen {
+            Screen::Title => self.title(dt, sw, sh),
+            Screen::Map => self.map(dt, sw, sh),
+            Screen::Level => self.level(dt, sw, sh),
+        }
+        let rain = self.play.as_ref().filter(|_| self.screen == Screen::Level).map(|p| p.world.level.rain).unwrap_or(0.5);
+        self.audio.update(rain);
+
+        if released {
+            self.press_at = None;
+        }
+        if self.debug {
+            self.log_buttons();
+        }
+        self.last_mouse = vec2(mx, my);
+        if !self.ready_sent {
+            self.ready_sent = true;
+            platform::ready();
+            self.set_screen(Screen::Title);
+        }
+    }
+
+    // ------------------------------------------------------------- title
+
+    fn title(&mut self, dt: f32, sw: f32, sh: f32) {
+        let d = &mut self.demo;
+        let input = d.pilot.input(&d.world);
+        self.events.clear();
+        d.world.update(dt, input, &mut self.events);
+        for e in &self.events {
+            if let SimEvent::Wreck(_, at) = e {
+                d.fx.wreck(*at, 7);
+            }
+        }
+        d.fx.update(dt);
+        if d.world.outcome != Outcome::Playing && d.world.boats.iter().all(|b| b.done_t > 3.0) {
+            *d = Demo::new();
+        }
+        let k = self.ui.k;
+        let avail = Rect::new(0.0, 0.0, sw, sh);
+        let view = View::fit(vec2(sw, sh), self.ui.dpi, avail, FOCUS);
+        draw_world(&mut self.renderer, &d.world, &d.fx, &view, self.time, false, 0.75);
+
+        // Title card.
+        let u = &self.ui;
+        let title = "PETTU LIGHTHOUSE";
+        let base = u.text_size(title, 10.0).x / 10.0;
+        let size = ((sw * 0.86) / base).min(56.0 * k);
+        let cy = sh * 0.30;
+        draw_rectangle(0.0, cy - size * 1.6, sw, size * 3.6, Color::new(0.0, 0.02, 0.06, 0.55));
+        u.text_shadow(title, sw / 2.0, cy, size, GOLD, Align::Center);
+        u.text_shadow("Särkisalo archipelago · a stormy night", sw / 2.0, cy + size * 1.05, (size * 0.36).max(14.0), INK, Align::Center);
+        let blink = 0.55 + 0.45 * (self.time * 3.0).sin().abs();
+        let prompt = if self.debug { "Tap to start (debug)" } else { "Tap to start" };
+        u.text_shadow(prompt, sw / 2.0, sh * 0.70, 24.0 * k, Color::new(1.0, 1.0, 1.0, blink), Align::Center);
+        u.text_shadow(
+            "Light the boats home. Don't let them drift onto the rocks.",
+            sw / 2.0,
+            sh * 0.70 + 34.0 * k,
+            (14.0 * k).min(sw / 34.0).max(11.0),
+            INK_DIM,
+            Align::Center,
+        );
+        let badge = format!("v{VERSION} · {GIT_SHA}");
+        u.text(&badge, 10.0, sh - 14.0, 13.0, Color::new(0.75, 0.8, 0.9, 0.8), Align::Left);
+        u.text("Newborg Game Labs", sw - 10.0, sh - 14.0, 13.0, Color::new(0.75, 0.8, 0.9, 0.8), Align::Right);
+
+        let go = (self.ui.p.released && self.press_at.is_some())
+            || is_key_pressed(KeyCode::Enter)
+            || is_key_pressed(KeyCode::Space)
+            || is_key_pressed(KeyCode::KpEnter);
+        if go {
+            self.audio.start();
+            self.audio.play(Sfx::Click);
+            if let Some(n) = self.jump.take() {
+                self.start_level(n);
+            } else {
+                self.map_sel = self.progress.unlocked();
+                self.set_screen(Screen::Map);
+            }
+        }
+        if is_key_pressed(KeyCode::M) {
+            self.toggle_mute();
+        }
+    }
+
+    // --------------------------------------------------------------- map
+
+    fn map(&mut self, _dt: f32, sw: f32, sh: f32) {
+        let k = self.ui.k;
+        let hud = self.hud_h();
+        let foot = (56.0 * k).round();
+        let avail = Rect::new(8.0, hud, sw - 16.0, sh - hud - foot);
+        let focus = Rect::new(4.0, 6.0, 172.0, 164.0);
+        let view = View::fit(vec2(sw, sh), self.ui.dpi, avail, focus);
+        let unlocked = self.progress.unlocked();
+        let stars = self.progress.stars;
+        let t = self.time;
+        let sel = self.map_sel;
+        let light = LightParams {
+            beam_angle: 0.0,
+            half_width: 0.0,
+            range: 1.0,
+            glow: 1.0,
+            flash: 1.0,
+            fog: 0.0,
+            time: t,
+            wind: vec2(0.6, 0.2),
+            dim: 0.8,
+        };
+        self.renderer.frame(&view, &light, || draw_map(unlocked, sel, t), || {});
+
+        // Node labels & hit testing.
+        let mut clicked = None;
+        let u = &mut self.ui;
+        for (i, &n) in MAP_NODES.iter().enumerate() {
+            let s = view.to_screen(n);
+            let num = i + 1;
+            let locked = num > unlocked;
+            let r = 26.0 * k;
+            let hit = Rect::new(s.x - r, s.y - r, r * 2.0, r * 2.0);
+            if !locked {
+                u.buttons.push((format!("node{num}"), hit));
+            }
+            if !locked && u.p.released && u.p.press_at.is_some_and(|p| hit.contains(p)) && hit.contains(u.p.pos) {
+                clicked = Some(num);
+            }
+            let col = if locked { Color::new(0.5, 0.55, 0.62, 1.0) } else { INK };
+            u.text_shadow(&num.to_string(), s.x, s.y - view.zoom * 13.0, 20.0 * k, col, Align::Center);
+            if stars[i] > 0 {
+                ui::stars_row(s.x, s.y + view.zoom * 12.0, 6.5 * k, stars[i]);
+            } else if num == unlocked {
+                let a = 0.6 + 0.4 * (t * 4.0).sin();
+                u.text_shadow("NEW", s.x, s.y + view.zoom * 12.0, 13.0 * k, Color::new(1.0, 0.85, 0.4, a), Align::Center);
+            }
+        }
+
+        // Top bar.
+        u.text_shadow("Pettu Archipelago", 14.0, hud / 2.0, 20.0 * k, GOLD, Align::Left);
+        let b = 44.0 * k;
+        let mute_r = Rect::new(sw - b - 6.0, 6.0, b, b);
+        let mute = u.button_frame("mute", mute_r);
+        ui::icon_speaker(mute_r, INK, self.audio.muted);
+
+        // Footer: selected level + play.
+        let l = level(sel);
+        let fy = sh - foot;
+        draw_rectangle(0.0, fy, sw, foot, Color::new(0.02, 0.04, 0.09, 0.85));
+        let play_w = 96.0 * k;
+        let play_r = Rect::new(sw - play_w - 8.0, fy + 6.0, play_w, foot - 12.0);
+        let play = u.button(play_r, "Play");
+        let label = format!("{} · {}", sel, l.name);
+        let maxw = sw - play_w - 28.0;
+        let size = (16.0 * k).min(maxw / (u.text_size(&label, 10.0).x / 10.0));
+        u.text(&label, 12.0, fy + foot * 0.36, size, INK, Align::Left);
+        let size2 = (12.0 * k).min(maxw / (u.text_size(l.intro, 10.0).x / 10.0).max(1.0)).max(10.0);
+        u.text(l.intro, 12.0, fy + foot * 0.70, size2, INK_DIM, Align::Left);
+
+        if mute || is_key_pressed(KeyCode::M) {
+            self.toggle_mute();
+        }
+        if is_key_pressed(KeyCode::Right) || is_key_pressed(KeyCode::D) {
+            self.map_sel = (self.map_sel + 1).min(unlocked);
+        }
+        if is_key_pressed(KeyCode::Left) || is_key_pressed(KeyCode::A) {
+            self.map_sel = (self.map_sel.max(2)) - 1;
+        }
+        if let Some(n) = clicked {
+            if n == self.map_sel {
+                self.start_level(n);
+            } else {
+                self.map_sel = n;
+                self.audio.play(Sfx::Click);
+            }
+        } else if play || is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
+            self.start_level(self.map_sel);
+        }
+    }
+
+    // ------------------------------------------------------------- level
+
+    fn level(&mut self, dt: f32, sw: f32, sh: f32) {
+        let Some(mut p) = self.play.take() else {
+            self.set_screen(Screen::Map);
+            return;
+        };
+        let k = self.ui.k;
+        let hud = self.hud_h();
+        let avail = Rect::new(0.0, hud, sw, sh - hud - 4.0);
+        let view = View::fit(vec2(sw, sh), self.ui.dpi, avail, FOCUS);
+        let playing = p.world.outcome == Outcome::Playing;
+
+        // ---- input → beam
+        let mpos = self.ui.p.pos;
+        let in_field = mpos.y > hud;
+        let mouse_moved = (mpos - self.last_mouse).length() > 0.5;
+        let dragging = self.ui.p.down && self.press_at.is_some_and(|s| s.y > hud);
+        if !p.paused && in_field && (dragging || (mouse_moved && self.last_mouse.x >= 0.0)) {
+            self.pointer_aim = true;
+        }
+        let mut input = BeamInput::None;
+        let left = is_key_down(KeyCode::A) || is_key_down(KeyCode::Left);
+        let right = is_key_down(KeyCode::D) || is_key_down(KeyCode::Right);
+        if left || right {
+            self.pointer_aim = false;
+            let dir = right as i32 - left as i32;
+            if dir != 0 {
+                input = BeamInput::Turn(dir as f32);
+            }
+        } else if self.pointer_aim {
+            let w = view.to_world(mpos);
+            let d = w - LIGHTHOUSE;
+            if d.length() > 1.0 {
+                input = BeamInput::Target(d.y.atan2(d.x));
+            }
+        }
+        if p.paused {
+            input = BeamInput::None;
+        }
+
+        // ---- simulate
+        if !p.paused {
+            let before = p.world.beam.angle;
+            self.events.clear();
+            p.world.update(dt, input, &mut self.events);
+            p.beam_travel += sim::wrap_angle(p.world.beam.angle - before).abs();
+            p.intro_t += dt;
+            p.hint_t += dt;
+            p.fx.update(dt);
+            p.shake = (p.shake - dt * 2.5).max(0.0);
+            for pop in &mut p.pops {
+                pop.t += dt;
+            }
+            p.pops.retain(|q| q.t < 1.6);
+            for e in self.events.clone() {
+                match e {
+                    SimEvent::Spawn(id) => {
+                        self.audio.play(Sfx::Horn);
+                        dlog(self.debug, &format!(r#"{{"ev":"spawn","id":{id}}}"#));
+                    }
+                    SimEvent::Saved(id) => {
+                        self.audio.play(Sfx::Chime);
+                        p.fx.saved(levels::HARBOR);
+                        p.pops.push(Pop { at: levels::HARBOR, t: 0.0, text: "+1 safe", color: GOLD });
+                        dlog(self.debug, &format!(r#"{{"ev":"saved","id":{id},"saved":{}}}"#, p.world.saved));
+                    }
+                    SimEvent::Wreck(id, at) => {
+                        self.audio.play(Sfx::Crash);
+                        p.fx.wreck(at, id as u32 + 1);
+                        p.shake = 1.0;
+                        p.pops.push(Pop { at, t: 0.0, text: "Wrecked!", color: RED });
+                        dlog(self.debug, &format!(r#"{{"ev":"wreck","id":{id},"wrecks":{}}}"#, p.world.wrecks));
+                    }
+                    SimEvent::Lost(id) => {
+                        self.audio.play(Sfx::Horn);
+                        let at = p.world.boats.iter().find(|b| b.id == id).map(|b| b.pos).unwrap_or(LIGHTHOUSE);
+                        p.pops.push(Pop { at: at.clamp(vec2(10.0, 10.0), vec2(170.0, 170.0)), t: 0.0, text: "Lost at sea", color: RED });
+                        dlog(self.debug, &format!(r#"{{"ev":"wreck","id":{id},"lost":true,"wrecks":{}}}"#, p.world.wrecks));
+                    }
+                    SimEvent::Flash => self.audio.play(Sfx::Thunder),
+                }
+            }
+            if !playing || p.world.outcome != Outcome::Playing {
+                p.end_t += dt;
+            }
+        }
+
+        // ---- outcome bookkeeping
+        if p.world.outcome != Outcome::Playing && !p.result_logged {
+            p.result_logged = true;
+            let n = p.level_no;
+            if p.world.outcome == Outcome::Won {
+                let stars = p.world.stars();
+                if stars > self.progress.stars[n - 1] {
+                    p.new_best = true;
+                    self.progress.stars[n - 1] = stars;
+                    self.progress.save();
+                }
+                self.audio.play(Sfx::Win);
+                dlog(self.debug, &format!(r#"{{"ev":"win","level":{n},"stars":{stars},"saved":{},"wrecks":{}}}"#, p.world.saved, p.world.wrecks));
+            } else {
+                self.audio.play(Sfx::Lose);
+                dlog(self.debug, &format!(r#"{{"ev":"lose","level":{n},"saved":{},"wrecks":{}}}"#, p.world.saved, p.world.wrecks));
+            }
+        }
+
+        // ---- debug telemetry (CSS pixel coordinates)
+        if self.debug {
+            p.log_t += dt;
+            if p.log_t >= 0.25 {
+                p.log_t = 0.0;
+                let lh = view.to_screen(LIGHTHOUSE);
+                let list: Vec<String> = p
+                    .world
+                    .boats
+                    .iter()
+                    .filter(|b| b.state == BoatState::Sailing)
+                    .map(|b| {
+                        let s = view.to_screen(b.pos);
+                        format!(
+                            r#"{{"id":{},"x":{:.1},"y":{:.1},"conf":{:.2},"lit":{}}}"#,
+                            b.id,
+                            s.x,
+                            s.y,
+                            b.confidence(),
+                            b.lit
+                        )
+                    })
+                    .collect();
+                dlog(
+                    true,
+                    &format!(
+                        r#"{{"ev":"boats","t":{:.2},"beam":{:.3},"lh":[{:.1},{:.1}],"saved":{},"wrecks":{},"paused":{},"list":[{}]}}"#,
+                        p.world.time,
+                        p.world.beam.angle,
+                        lh.x,
+                        lh.y,
+                        p.world.saved,
+                        p.world.wrecks,
+                        p.paused,
+                        list.join(",")
+                    ),
+                );
+            }
+        }
+
+        // ---- draw world
+        let mut v = view;
+        if p.shake > 0.0 {
+            let s = p.shake * p.shake * 3.0 * v.zoom.min(3.0);
+            v.offset += vec2((self.time * 71.0).sin() * s, (self.time * 53.0).cos() * s);
+        }
+        draw_world(&mut self.renderer, &p.world, &p.fx, &v, self.time, true, 1.0);
+        let u = &mut self.ui;
+        for pop in &p.pops {
+            let s = v.to_screen(pop.at) - vec2(0.0, 14.0 * k + pop.t * 26.0);
+            let a = (1.6 - pop.t).min(1.0);
+            u.text_shadow(pop.text, s.x, s.y, 15.0 * k, Color::new(pop.color.r, pop.color.g, pop.color.b, a), Align::Center);
+        }
+
+        // ---- intro banner and tutorial hint
+        if p.intro_t < 3.2 && playing {
+            let a = (3.2 - p.intro_t).min(1.0) * (p.intro_t * 3.0).min(1.0);
+            let l = &p.world.level;
+            let cy = hud + (sh - hud) * 0.22;
+            let title = format!("Level {} · {}", l.number, l.name);
+            let ts = (24.0 * k).min(sw * 0.9 / (u.text_size(&title, 10.0).x / 10.0));
+            draw_rectangle(0.0, cy - ts * 1.1, sw, ts * 2.9, Color::new(0.0, 0.02, 0.06, 0.6 * a));
+            u.text_shadow(&title, sw / 2.0, cy, ts, Color::new(1.0, 0.82, 0.38, a), Align::Center);
+            let is = (15.0 * k).min(sw * 0.9 / (u.text_size(l.intro, 10.0).x / 10.0));
+            u.text_shadow(l.intro, sw / 2.0, cy + ts * 1.15, is, Color::new(0.95, 0.93, 0.86, a), Align::Center);
+        }
+        if p.level_no == 1 && playing && (p.beam_travel < 2.5 || p.hint_t < 7.0) && p.intro_t > 0.6 {
+            let a = 0.65 + 0.35 * (self.time * 3.0).sin();
+            let y = (sh - 40.0 * k).max(view.to_screen(vec2(0.0, 176.0)).y.min(sh - 40.0 * k));
+            let msg = "Drag to aim the light";
+            draw_rectangle(sw / 2.0 - 150.0 * k, y - 18.0 * k, 300.0 * k, 36.0 * k, Color::new(0.0, 0.02, 0.06, 0.6));
+            u.text_shadow(msg, sw / 2.0, y, 18.0 * k, Color::new(1.0, 0.9, 0.6, a), Align::Center);
+            let sub = "Boats only follow the channel while lit";
+            let s2 = (12.0 * k).min(sw * 0.9 / (u.text_size(sub, 10.0).x / 10.0));
+            if p.hint_t > 3.0 {
+                u.text_shadow(sub, sw / 2.0, y - 30.0 * k, s2, INK_DIM, Align::Center);
+            }
+        }
+
+        // ---- HUD
+        let b = 44.0 * k;
+        draw_rectangle(0.0, 0.0, sw, hud, Color::new(0.01, 0.025, 0.06, 0.78));
+        draw_rectangle(0.0, hud - 1.0, sw, 1.0, Color::new(0.95, 0.78, 0.40, 0.35));
+        let pause_r = Rect::new(6.0, 6.0, b, b);
+        let pause_clicked = u.button_frame("pause", pause_r);
+        ui::icon_pause(pause_r, INK);
+        let mute_r = Rect::new(sw - b - 6.0, 6.0, b, b);
+        let mute_clicked = u.button_frame("mute", mute_r);
+        ui::icon_speaker(mute_r, INK, self.audio.muted);
+
+        let mid_l = pause_r.right() + 6.0;
+        let mid_r = mute_r.x - 6.0;
+        let slot = (mid_r - mid_l) / 3.0;
+        let ts = (18.0 * k).min(slot * 0.30);
+        let cy = hud / 2.0;
+        let needed = p.world.needed();
+        let saved_txt = format!("{}/{}", p.world.saved.min(99), needed);
+        let x0 = mid_l + slot * 0.5;
+        ui::icon_boat(x0 - slot * 0.22, cy, ts * 1.2, if p.world.saved >= needed { GOLD } else { INK });
+        u.text(&saved_txt, x0 - slot * 0.06, cy, ts, if p.world.saved >= needed { GOLD } else { INK }, Align::Left);
+        let x1 = mid_l + slot * 1.5;
+        let wcol = if p.world.wrecks >= p.world.level.allowed_wrecks && p.world.wrecks > 0 { RED } else { INK };
+        ui::icon_wreck(x1 - slot * 0.22, cy, ts, RED);
+        u.text(&format!("{}/{}", p.world.wrecks, p.world.level.allowed_wrecks), x1 - slot * 0.06, cy, ts, wcol, Align::Left);
+        let x2 = mid_l + slot * 2.5;
+        let wind = p.world.level.wind;
+        let strength = (wind.length() / 3.0).min(1.0);
+        ui::icon_wind(x2 - slot * 0.18, cy, ts * 1.4, wind, strength, Color::new(0.65, 0.85, 1.0, 1.0));
+        let wl = if strength <= 0.01 { "calm" } else if strength < 0.5 { "wind" } else { "gale" };
+        u.text(wl, x2, cy, ts * 0.8, INK_DIM, Align::Left);
+
+        // ---- pause / result overlays
+        let mut action: Option<&str> = None;
+        if pause_clicked || is_key_pressed(KeyCode::P) || is_key_pressed(KeyCode::Escape) {
+            if p.world.outcome == Outcome::Playing {
+                p.paused = !p.paused;
+                self.audio.play(Sfx::Click);
+                dlog(self.debug, &format!(r#"{{"ev":"pause","paused":{}}}"#, p.paused));
+            }
+        }
+        if mute_clicked || is_key_pressed(KeyCode::M) {
+            action = Some("mute");
+        }
+        if is_key_pressed(KeyCode::R) {
+            action = Some("retry");
+        }
+
+        let show_result = p.world.outcome != Outcome::Playing && p.end_t > 1.4;
+        if p.paused {
+            draw_rectangle(0.0, hud, sw, sh - hud, Color::new(0.0, 0.0, 0.0, 0.45));
+            let pw = (sw - 32.0).min(300.0 * k);
+            let bh = 50.0 * k;
+            let gap = 10.0 * k;
+            let ph = 60.0 * k + 4.0 * (bh + gap) + gap;
+            let r = Rect::new((sw - pw) / 2.0, hud + ((sh - hud) - ph) / 2.0, pw, ph);
+            u.panel(r);
+            u.text_shadow("Paused", r.x + pw / 2.0, r.y + 32.0 * k, 24.0 * k, GOLD, Align::Center);
+            let bx = r.x + 16.0 * k;
+            let bw = pw - 32.0 * k;
+            let mut y = r.y + 60.0 * k;
+            if u.button(Rect::new(bx, y, bw, bh), "Resume") {
+                action = Some("resume");
+            }
+            y += bh + gap;
+            if u.button(Rect::new(bx, y, bw, bh), "Retry") {
+                action = Some("retry");
+            }
+            y += bh + gap;
+            if u.button(Rect::new(bx, y, bw, bh), "Map") {
+                action = Some("map");
+            }
+            y += bh + gap;
+            let snd = if self.audio.muted { "Sound: off" } else { "Sound: on" };
+            if u.button(Rect::new(bx, y, bw, bh), snd) {
+                action = Some("mute");
+            }
+            if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
+                action = Some("resume");
+            }
+        } else if show_result {
+            let won = p.world.outcome == Outcome::Won;
+            let a = ((p.end_t - 1.4) * 4.0).min(1.0);
+            draw_rectangle(0.0, hud, sw, sh - hud, Color::new(0.0, 0.0, 0.0, 0.45 * a));
+            let pw = (sw - 24.0).min(360.0 * k);
+            let bh = 50.0 * k;
+            let ph = (if won { 220.0 } else { 190.0 }) * k;
+            let r = Rect::new((sw - pw) / 2.0, hud + ((sh - hud) - ph) / 2.0, pw, ph);
+            u.panel(r);
+            let cx = r.x + pw / 2.0;
+            if won {
+                u.text_shadow("Harbor safe!", cx, r.y + 30.0 * k, 26.0 * k, GOLD, Align::Center);
+                ui::stars_row(cx, r.y + 74.0 * k, 16.0 * k, p.world.stars());
+                let line = format!("Saved {} · wrecks {}{}", p.world.saved, p.world.wrecks, if p.new_best { " · new best" } else { "" });
+                let s = (15.0 * k).min((pw - 20.0) / (u.text_size(&line, 10.0).x / 10.0));
+                u.text(&line, cx, r.y + 112.0 * k, s, INK, Align::Center);
+                if p.level_no == LEVEL_COUNT {
+                    u.text("Every harbor on Pettu is safe tonight.", cx, r.y + 136.0 * k, (12.0 * k).min((pw - 20.0) / 30.0), INK_DIM, Align::Center);
+                }
+            } else {
+                u.text_shadow("Lost to the rocks", cx, r.y + 30.0 * k, 24.0 * k, RED, Align::Center);
+                let line = format!("Wrecks {} of {} allowed", p.world.wrecks, p.world.level.allowed_wrecks);
+                u.text(&line, cx, r.y + 66.0 * k, 15.0 * k, INK, Align::Center);
+                let tip = "Tip: sweep back before a boat's ring runs out";
+                let s = (13.0 * k).min((pw - 20.0) / (u.text_size(tip, 10.0).x / 10.0));
+                u.text(tip, cx, r.y + 92.0 * k, s, INK_DIM, Align::Center);
+            }
+            let has_next = won && p.level_no < LEVEL_COUNT;
+            let n = if has_next { 3.0 } else { 2.0 };
+            let gap = 10.0 * k;
+            let bw = (pw - 32.0 * k - gap * (n - 1.0)) / n;
+            let by = r.bottom() - bh - 16.0 * k;
+            let mut bx = r.x + 16.0 * k;
+            if u.button(Rect::new(bx, by, bw, bh), "Retry") {
+                action = Some("retry");
+            }
+            bx += bw + gap;
+            if u.button(Rect::new(bx, by, bw, bh), "Map") {
+                action = Some("map");
+            }
+            bx += bw + gap;
+            if has_next && u.button(Rect::new(bx, by, bw, bh), "Next") {
+                action = Some("next");
+            }
+            if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
+                action = Some(if has_next { "next" } else if won { "map" } else { "retry" });
+            }
+        }
+
+        let n = p.level_no;
+        self.play = Some(p);
+        match action {
+            Some("resume") => {
+                if let Some(p) = self.play.as_mut() {
+                    p.paused = false;
+                }
+                self.audio.play(Sfx::Click);
+                dlog(self.debug, r#"{"ev":"pause","paused":false}"#);
+            }
+            Some("retry") => self.start_level(n),
+            Some("next") => self.start_level((n + 1).min(LEVEL_COUNT)),
+            Some("map") => {
+                self.audio.play(Sfx::Click);
+                self.map_sel = self.progress.unlocked();
+                self.set_screen(Screen::Map);
+            }
+            Some("mute") => self.toggle_mute(),
+            _ => {}
+        }
+    }
+}
+
+fn draw_world(r: &mut Renderer, world: &World, fx: &Effects, view: &View, time: f32, rings: bool, dim: f32) {
+    let lvl = &world.level;
+    let light = LightParams {
+        beam_angle: world.beam.angle,
+        half_width: world.beam.half_width,
+        range: world.beam.range,
+        glow: world.glow_radius(),
+        flash: (world.flash / sim::FLASH_TIME).clamp(0.0, 1.0),
+        fog: lvl.fog,
+        time,
+        wind: lvl.wind,
+        dim,
+    };
+    r.frame(
+        view,
+        &light,
+        || render::draw_world_lit(world, fx, view, time, rings),
+        || render::draw_world_dark(world, fx, view, time, rings),
+    );
+}
+
+const MAP_NODES: [Vec2; LEVEL_COUNT] = [
+    Vec2::new(42.0, 138.0),
+    Vec2::new(74.0, 104.0),
+    Vec2::new(122.0, 118.0),
+    Vec2::new(138.0, 66.0),
+    Vec2::new(92.0, 40.0),
+];
+
+fn draw_map(unlocked: usize, sel: usize, t: f32) {
+    use render::{px, C_FOAM, C_GRANITE, C_GRASS, C_PINE};
+    // Mainland coast along the top-left and scattered skerries.
+    let blobs: [(f32, f32, f32); 14] = [
+        (-6.0, 10.0, 26.0),
+        (18.0, -4.0, 20.0),
+        (40.0, -10.0, 16.0),
+        (-10.0, 50.0, 18.0),
+        (160.0, 160.0, 10.0),
+        (176.0, 140.0, 9.0),
+        (20.0, 92.0, 4.0),
+        (100.0, 150.0, 5.0),
+        (150.0, 100.0, 3.0),
+        (60.0, 70.0, 3.0),
+        (114.0, 84.0, 2.5),
+        (162.0, 30.0, 6.0),
+        (24.0, 168.0, 5.0),
+        (70.0, 160.0, 3.0),
+    ];
+    for &(x, y, r) in &blobs {
+        draw_circle(x, y, r + 1.5, Color::new(C_FOAM.r, C_FOAM.g, C_FOAM.b, 0.5));
+    }
+    for &(x, y, r) in &blobs {
+        draw_circle(x, y, r, C_GRANITE);
+        if r > 5.0 {
+            draw_circle(x - 1.0, y - 1.0, r - 3.0, C_GRASS);
+            for k in 0..(r as i32 / 3) {
+                let a = k as f32 * 2.4 + x;
+                let d = (r - 5.0).max(0.0) * ((k as f32 * 0.37 + y * 0.1).sin() * 0.5 + 0.5);
+                draw_rectangle((x + a.cos() * d).floor(), (y + a.sin() * d).floor(), 2.0, 2.0, C_PINE);
+            }
+        }
+    }
+    // Route.
+    for (i, w) in MAP_NODES.windows(2).enumerate() {
+        let open = i + 2 <= unlocked;
+        let steps = ((w[1] - w[0]).length() / 3.0) as i32;
+        for s in 1..steps {
+            if s % 2 == 0 {
+                continue;
+            }
+            let p = w[0].lerp(w[1], s as f32 / steps as f32);
+            let c = if open { Color::new(1.0, 0.85, 0.45, 1.0) } else { Color::new(0.45, 0.55, 0.65, 0.8) };
+            px(p.x, p.y, c);
+        }
+    }
+    // Level islands with their own little lighthouse.
+    for (i, &n) in MAP_NODES.iter().enumerate() {
+        let num = i + 1;
+        let locked = num > unlocked;
+        if num == sel {
+            let r = 10.5 + (t * 3.0).sin();
+            draw_circle_lines(n.x, n.y, r, 1.0, Color::new(1.0, 0.85, 0.45, 0.9));
+        }
+        draw_circle(n.x, n.y, 7.5, Color::new(C_FOAM.r, C_FOAM.g, C_FOAM.b, 0.6));
+        draw_circle(n.x, n.y, 6.0, if locked { Color::new(0.36, 0.34, 0.36, 1.0) } else { C_GRANITE });
+        draw_circle(n.x - 0.5, n.y - 0.5, 3.5, if locked { Color::new(0.24, 0.27, 0.25, 1.0) } else { C_GRASS });
+        draw_rectangle(n.x - 1.0, n.y - 4.0, 2.0, 5.0, Color::new(0.92, 0.92, 0.88, 1.0));
+        draw_rectangle(n.x - 1.0, n.y - 2.0, 2.0, 1.0, Color::new(0.78, 0.18, 0.15, 1.0));
+        let lamp = if locked { Color::new(0.3, 0.3, 0.35, 1.0) } else { Color::new(1.0, 0.9, 0.5, 1.0) };
+        draw_rectangle(n.x - 1.0, n.y - 5.0, 2.0, 1.0, lamp);
+        if !locked && num == unlocked {
+            // A tiny sweeping beam on the next island to play.
+            let a = t * 1.5;
+            for s in 2..9 {
+                let q = vec2(n.x, n.y - 5.0) + vec2(a.cos(), a.sin()) * s as f32;
+                px(q.x, q.y, Color::new(1.0, 0.9, 0.5, 0.8 - s as f32 * 0.08));
+            }
+        }
+    }
+}
+
+#[macroquad::main(window_conf)]
+async fn main() {
+    let mut app = App::new();
+    loop {
+        app.frame();
+        next_frame().await;
+    }
+}
