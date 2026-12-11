@@ -1,6 +1,7 @@
 //! Pettu Lighthouse — guide boats through a stormy archipelago night.
 
 mod audio;
+mod daily;
 mod levels;
 mod platform;
 mod render;
@@ -10,6 +11,7 @@ mod ui;
 use macroquad::prelude::*;
 
 use audio::{Audio, Sfx};
+use daily::DailyBest;
 use levels::{level, LEVEL_COUNT, LIGHTHOUSE};
 use render::{Effects, LightParams, Renderer, View};
 use sim::{Autopilot, BeamInput, BoatState, Outcome, SimEvent, World};
@@ -72,10 +74,16 @@ struct Pop {
     color: Color,
 }
 
+#[derive(Clone, Debug)]
+enum PlayMode {
+    Campaign(usize),
+    Daily { date: String, seed: u32, hash: u32 },
+}
+
 struct Play {
     world: World,
     fx: Effects,
-    level_no: usize,
+    mode: PlayMode,
     paused: bool,
     intro_t: f32,
     beam_travel: f32,
@@ -89,11 +97,11 @@ struct Play {
 }
 
 impl Play {
-    fn new(n: usize) -> Self {
+    fn new_campaign(n: usize) -> Self {
         Play {
             world: World::new(level(n)),
             fx: Effects::default(),
-            level_no: n,
+            mode: PlayMode::Campaign(n),
             paused: false,
             intro_t: 0.0,
             beam_travel: 0.0,
@@ -104,6 +112,32 @@ impl Play {
             end_t: 0.0,
             result_logged: false,
             new_best: false,
+        }
+    }
+
+    fn new_daily(date: &str) -> Self {
+        let dl = daily::daily_level(date);
+        Play {
+            world: World::new(dl.level),
+            fx: Effects::default(),
+            mode: PlayMode::Daily { date: dl.date, seed: dl.seed, hash: dl.layout_hash },
+            paused: false,
+            intro_t: 0.0,
+            beam_travel: 0.0,
+            hint_t: 0.0,
+            shake: 0.0,
+            pops: Vec::new(),
+            log_t: 0.0,
+            end_t: 0.0,
+            result_logged: false,
+            new_best: false,
+        }
+    }
+
+    fn level_no(&self) -> usize {
+        match self.mode {
+            PlayMode::Campaign(n) => n,
+            PlayMode::Daily { .. } => 0,
         }
     }
 }
@@ -125,6 +159,9 @@ impl Demo {
 struct App {
     screen: Screen,
     progress: Progress,
+    daily_date: String,
+    daily_best: Option<DailyBest>,
+    jump_daily: bool,
     audio: Audio,
     renderer: Renderer,
     debug: bool,
@@ -148,16 +185,40 @@ fn dlog(debug: bool, json: &str) {
     }
 }
 
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 impl App {
     fn new() -> Self {
         let debug = platform::query_int("debug").unwrap_or(0) > 0;
         let jump = platform::query_int("level").map(|v| (v as usize).clamp(1, LEVEL_COUNT));
+        let daily_param = platform::query_str("daily");
+        let jump_daily = daily_param.is_some();
+        let daily_date = daily_param
+            .as_deref()
+            .and_then(daily::parse_date_override)
+            .unwrap_or_else(daily::today_utc_string);
+        let daily_best = DailyBest::load_for(&daily_date);
         let muted = platform::store_get(MUTE_KEY).is_some_and(|s| s.trim() == "1");
         let progress = Progress::load();
         let map_sel = progress.unlocked();
         App {
             screen: Screen::Title,
             progress,
+            daily_date,
+            daily_best,
+            jump_daily,
             audio: Audio::new(muted),
             renderer: Renderer::new(),
             debug,
@@ -185,21 +246,68 @@ impl App {
 
     fn set_screen(&mut self, s: Screen) {
         self.screen = s;
-        let level = self.play.as_ref().map(|p| p.level_no).unwrap_or(0);
+        let level = self.play.as_ref().map(|p| p.level_no()).unwrap_or(0);
         let stars: Vec<String> = self.progress.stars.iter().map(|v| v.to_string()).collect();
         let name = match s {
             Screen::Title => "title",
             Screen::Map => "map",
             Screen::Level => "level",
         };
+        let extra = match self.play.as_ref().filter(|_| s == Screen::Level).map(|p| &p.mode) {
+            Some(PlayMode::Daily { date, seed, hash }) => {
+                format!(r#","daily":true,"date":"{date}","seed":{seed},"hash":"{hash:08x}""#)
+            }
+            _ => String::new(),
+        };
         dlog(
             self.debug,
             &format!(
-                r#"{{"ev":"state","screen":"{name}","level":{level},"unlocked":{},"stars":[{}]}}"#,
+                r#"{{"ev":"state","screen":"{name}","level":{level},"unlocked":{},"stars":[{}]{extra}}}"#,
                 self.progress.unlocked(),
                 stars.join(",")
             ),
         );
+    }
+
+    fn daily_button_label(&self) -> String {
+        if let Some(best) = &self.daily_best {
+            format!("Daily Storm · {} · {}/{}", self.daily_date, best.saved, best.total)
+        } else {
+            format!("Daily Storm · {}", self.daily_date)
+        }
+    }
+
+    /// Draw a Daily Storm button (with mini stars on the right when already played today).
+    fn daily_button(u: &mut Ui, r: Rect, label: &str, best: Option<&DailyBest>) -> bool {
+        if let Some(b) = best.filter(|b| b.stars > 0) {
+            u.buttons.push(("daily".to_string(), r));
+            let hot = r.contains(u.p.pos);
+            let pressed_inside = u.p.press_at.is_some_and(|s| r.contains(s));
+            if u.p.pressed && hot {
+                u.p.consumed = true;
+            }
+            let active = pressed_inside && u.p.down;
+            let bw = (2.0 * u.k).round();
+            let fill = if active || (hot && !u.p.down) { ui::ACCENT_HOT } else { ui::ACCENT };
+            draw_rectangle(r.x, r.y, r.w, r.h, fill);
+            draw_rectangle_lines(r.x, r.y, r.w, r.h, bw, if active { GOLD } else { ui::ACCENT_HOT });
+            let star_r = (5.0 * u.k).min(r.h * 0.14);
+            let stars_w = star_r * 7.6;
+            let text_w = (r.w - stars_w - 22.0).max(40.0);
+            let base = (u.text_size(label, 10.0).x / 10.0).max(0.5);
+            let size = (r.h * 0.40).min(18.0 * u.k).min(text_w / base).max(11.0);
+            u.text(label, r.x + 12.0, r.y + r.h / 2.0, size, ui::ACCENT_INK, Align::Left);
+            let scx = r.right() - stars_w * 0.5 - 8.0;
+            let scy = r.y + r.h / 2.0;
+            for i in 0..3u8 {
+                let x = scx + (i as f32 - 1.0) * star_r * 2.3;
+                let c = if i < b.stars { ui::ACCENT_INK } else { Color::new(0.03, 0.055, 0.10, 0.28) };
+                ui::icon_star(x, scy, star_r, c);
+            }
+            u.p.released && hot && pressed_inside
+        } else {
+            u.button_primary("daily", r, label)
+        }
     }
 
     /// Debug: export button rects (CSS px) whenever the set changes.
@@ -218,8 +326,26 @@ impl App {
     }
 
     fn start_level(&mut self, n: usize) {
-        self.play = Some(Play::new(n));
+        self.play = Some(Play::new_campaign(n));
         self.map_sel = n;
+        self.pointer_aim = false;
+        self.audio.play(Sfx::Click);
+        self.set_screen(Screen::Level);
+    }
+
+    fn start_daily(&mut self) {
+        let p = Play::new_daily(&self.daily_date);
+        if let PlayMode::Daily { date, seed, hash } = &p.mode {
+            dlog(
+                self.debug,
+                &format!(
+                    r#"{{"ev":"daily","date":"{date}","seed":{seed},"hash":"{hash:08x}","boats":{},"fog":{:.2}}}"#,
+                    p.world.total_boats(),
+                    p.world.level.fog
+                ),
+            );
+        }
+        self.play = Some(p);
         self.pointer_aim = false;
         self.audio.play(Sfx::Click);
         self.set_screen(Screen::Level);
@@ -308,42 +434,65 @@ impl App {
         draw_world(&mut self.renderer, &d.world, &d.fx, &view, self.time, false, 0.75);
 
         // Title card.
-        let u = &self.ui;
+        let daily_label = self.daily_button_label();
+        let daily_best = self.daily_best.clone();
+        let u = &mut self.ui;
         let title = "PETTU LIGHTHOUSE";
         let base = u.text_size(title, 10.0).x / 10.0;
         let size = ((sw * 0.86) / base).min(56.0 * k);
-        let cy = sh * 0.30;
+        let cy = if sh < 450.0 { sh * 0.25 } else { sh * 0.29 };
         let band_top = (cy - size * 1.9).max(8.0);
-        let band_h = (cy + size * 1.9 - band_top).max(size * 3.6);
+        let band_h = (cy + size * 1.8 - band_top).max(size * 3.5);
         draw_rectangle(0.0, band_top, sw, band_h, Color::new(0.0, 0.02, 0.06, 0.58));
         u.pill("PREVIEW", sw / 2.0, cy - size * 1.15, (11.0 * k).max(10.0), Align::Center);
         u.text_shadow(title, sw / 2.0, cy, size, GOLD, Align::Center);
         u.text_shadow("Särkisalo archipelago · a stormy night", sw / 2.0, cy + size * 1.05, (size * 0.36).max(14.0), INK, Align::Center);
         let blink = 0.55 + 0.45 * (self.time * 3.0).sin().abs();
-        let prompt = if self.debug { "Tap to start (debug)" } else { "Tap to start" };
-        u.text_shadow(prompt, sw / 2.0, sh * 0.70, 24.0 * k, Color::new(1.0, 1.0, 1.0, blink), Align::Center);
+        let prompt = if self.jump_daily {
+            "Tap to play Daily Storm"
+        } else if self.debug {
+            "Tap to start (debug)"
+        } else {
+            "Tap to start"
+        };
+        let prompt_y = if sh < 450.0 { sh * 0.58 } else { sh * 0.63 };
+        u.text_shadow(prompt, sw / 2.0, prompt_y, 24.0 * k, Color::new(1.0, 1.0, 1.0, blink), Align::Center);
         u.text_shadow(
             "Light the boats home. Don't let them drift onto the rocks.",
             sw / 2.0,
-            sh * 0.70 + 34.0 * k,
+            prompt_y + 28.0 * k,
             (14.0 * k).min(sw / 34.0).max(11.0),
             INK_DIM,
             Align::Center,
         );
+        let daily_h = (44.0 * k).round();
+        let daily_w = (sw - 32.0).min(340.0 * k);
+        let daily_y = (prompt_y + 52.0 * k).min(sh - daily_h - 32.0);
+        let daily_r = Rect::new((sw - daily_w) / 2.0, daily_y, daily_w, daily_h);
+        let daily_clicked = Self::daily_button(u, daily_r, &daily_label, daily_best.as_ref());
+
         let badge = format!("v{VERSION} · {GIT_SHA}");
         u.text(&badge, 10.0, sh - 14.0, 13.0, Color::new(0.75, 0.8, 0.9, 0.8), Align::Left);
         u.text("Newborg Game Labs", sw - 10.0, sh - 14.0, 13.0, Color::new(0.75, 0.8, 0.9, 0.8), Align::Right);
 
-        let go = (self.ui.p.released && self.press_at.is_some())
+        let pressed_daily = self.press_at.is_some_and(|p| daily_r.contains(p));
+        let go = (self.ui.p.released && self.press_at.is_some() && !pressed_daily && !self.ui.p.consumed)
             || is_key_pressed(KeyCode::Enter)
             || is_key_pressed(KeyCode::Space)
             || is_key_pressed(KeyCode::KpEnter);
-        if go {
+        if daily_clicked {
             self.audio.start();
-            self.audio.play(Sfx::Click);
-            if let Some(n) = self.jump.take() {
+            self.jump_daily = false;
+            self.start_daily();
+        } else if go {
+            self.audio.start();
+            if self.jump_daily {
+                self.jump_daily = false;
+                self.start_daily();
+            } else if let Some(n) = self.jump.take() {
                 self.start_level(n);
             } else {
+                self.audio.play(Sfx::Click);
                 self.map_sel = self.progress.unlocked();
                 self.set_screen(Screen::Map);
             }
@@ -359,13 +508,17 @@ impl App {
         let k = self.ui.k;
         let hud = self.hud_h();
         let foot = (56.0 * k).round();
-        let avail = Rect::new(8.0, hud, sw - 16.0, sh - hud - foot);
+        let inline_daily = sw >= 680.0;
+        let daily_bar = if inline_daily { 0.0 } else { (44.0 * k + 10.0).round() };
+        let avail = Rect::new(8.0, hud + daily_bar, sw - 16.0, sh - hud - daily_bar - foot);
         let focus = Rect::new(4.0, 6.0, 172.0, 164.0);
         let view = View::fit(vec2(sw, sh), self.ui.dpi, avail, focus);
         let unlocked = self.progress.unlocked();
         let stars = self.progress.stars;
         let t = self.time;
         let sel = self.map_sel;
+        let daily_label = self.daily_button_label();
+        let daily_best = self.daily_best.clone();
         let light = LightParams {
             beam_angle: 0.0,
             half_width: 0.0,
@@ -405,14 +558,23 @@ impl App {
             }
         }
 
-        // Top bar.
+        // Top bar + Daily Storm entry.
         let b = 44.0 * k;
         let mute_r = Rect::new(sw - b - 6.0, 6.0, b, b);
         let preview_r = u.pill("PREVIEW", mute_r.x - 10.0, hud / 2.0, (11.0 * k).max(10.0), Align::Right);
-        let title_max = (preview_r.x - 24.0).max(80.0);
         let map_title = "Pettu Archipelago";
+        let (title_max, daily_r) = if inline_daily {
+            let max_daily_w = (preview_r.x - 240.0 * k).clamp(210.0, 340.0 * k);
+            let dr = Rect::new(preview_r.x - max_daily_w - 12.0, 6.0, max_daily_w, b);
+            ((dr.x - 24.0).max(80.0), dr)
+        } else {
+            let dw = (sw - 20.0).min(360.0 * k);
+            let dr = Rect::new((sw - dw) / 2.0, hud + 4.0, dw, b);
+            ((preview_r.x - 24.0).max(80.0), dr)
+        };
         let map_ts = (20.0 * k).min(title_max / (u.text_size(map_title, 10.0).x / 10.0).max(1.0));
         u.text_shadow(map_title, 14.0, hud / 2.0, map_ts, GOLD, Align::Left);
+        let daily_clicked = Self::daily_button(u, daily_r, &daily_label, daily_best.as_ref());
         let mute = u.button_frame("mute", mute_r);
         ui::icon_speaker(mute_r, INK, self.audio.muted);
 
@@ -439,7 +601,9 @@ impl App {
         if is_key_pressed(KeyCode::Left) || is_key_pressed(KeyCode::A) {
             self.map_sel = (self.map_sel.max(2)) - 1;
         }
-        if let Some(n) = clicked {
+        if daily_clicked {
+            self.start_daily();
+        } else if let Some(n) = clicked {
             if n == self.map_sel {
                 self.start_level(n);
             } else {
@@ -546,19 +710,49 @@ impl App {
         // ---- outcome bookkeeping
         if p.world.outcome != Outcome::Playing && !p.result_logged {
             p.result_logged = true;
-            let n = p.level_no;
-            if p.world.outcome == Outcome::Won {
-                let stars = p.world.stars();
-                if stars > self.progress.stars[n - 1] {
-                    p.new_best = true;
-                    self.progress.stars[n - 1] = stars;
-                    self.progress.save();
+            let won = p.world.outcome == Outcome::Won;
+            let stars = if won { p.world.stars() } else { 0 };
+            match &p.mode {
+                PlayMode::Campaign(n) => {
+                    if won {
+                        if stars > self.progress.stars[n - 1] {
+                            p.new_best = true;
+                            self.progress.stars[n - 1] = stars;
+                            self.progress.save();
+                        }
+                        self.audio.play(Sfx::Win);
+                        dlog(self.debug, &format!(r#"{{"ev":"win","level":{n},"stars":{stars},"saved":{},"wrecks":{}}}"#, p.world.saved, p.world.wrecks));
+                    } else {
+                        self.audio.play(Sfx::Lose);
+                        dlog(self.debug, &format!(r#"{{"ev":"lose","level":{n},"saved":{},"wrecks":{}}}"#, p.world.saved, p.world.wrecks));
+                    }
                 }
-                self.audio.play(Sfx::Win);
-                dlog(self.debug, &format!(r#"{{"ev":"win","level":{n},"stars":{stars},"saved":{},"wrecks":{}}}"#, p.world.saved, p.world.wrecks));
-            } else {
-                self.audio.play(Sfx::Lose);
-                dlog(self.debug, &format!(r#"{{"ev":"lose","level":{n},"saved":{},"wrecks":{}}}"#, p.world.saved, p.world.wrecks));
+                PlayMode::Daily { date, seed, hash } => {
+                    let cand = DailyBest {
+                        date: date.clone(),
+                        saved: p.world.saved,
+                        total: p.world.total_boats(),
+                        stars,
+                        secs: p.world.time.round() as u32,
+                    };
+                    if self.daily_best.as_ref().is_none_or(|prev| cand.is_better_than(prev)) {
+                        p.new_best = true;
+                        cand.save();
+                        self.daily_best = Some(cand);
+                    }
+                    self.audio.play(if won { Sfx::Win } else { Sfx::Lose });
+                    let ev_name = if won { "win" } else { "lose" };
+                    dlog(
+                        self.debug,
+                        &format!(
+                            r#"{{"ev":"{ev_name}","daily":true,"date":"{date}","seed":{seed},"hash":"{hash:08x}","stars":{stars},"saved":{},"total":{},"wrecks":{},"secs":{:.1}}}"#,
+                            p.world.saved,
+                            p.world.total_boats(),
+                            p.world.wrecks,
+                            p.world.time
+                        ),
+                    );
+                }
             }
         }
 
@@ -621,14 +815,17 @@ impl App {
             let a = (3.2 - p.intro_t).min(1.0) * (p.intro_t * 3.0).min(1.0);
             let l = &p.world.level;
             let cy = field.y + field.h * 0.22;
-            let title = format!("Level {} · {}", l.number, l.name);
+            let title = match &p.mode {
+                PlayMode::Campaign(_) => format!("Level {} · {}", l.number, l.name),
+                PlayMode::Daily { date, .. } => format!("Daily Storm · {date}"),
+            };
             let ts = (24.0 * k).min(field.w * 0.9 / (u.text_size(&title, 10.0).x / 10.0));
             draw_rectangle(field.x, cy - ts * 1.1, field.w, ts * 2.9, Color::new(0.0, 0.02, 0.06, 0.6 * a));
             u.text_shadow(&title, fcx, cy, ts, Color::new(1.0, 0.82, 0.38, a), Align::Center);
             let is = (15.0 * k).min(field.w * 0.9 / (u.text_size(l.intro, 10.0).x / 10.0));
             u.text_shadow(l.intro, fcx, cy + ts * 1.15, is, Color::new(0.95, 0.93, 0.86, a), Align::Center);
         }
-        if p.level_no == 1 && playing && !p.paused && (p.beam_travel < 2.5 || p.hint_t < 7.0) && p.intro_t > 0.6 {
+        if matches!(p.mode, PlayMode::Campaign(1)) && playing && !p.paused && (p.beam_travel < 2.5 || p.hint_t < 7.0) && p.intro_t > 0.6 {
             let a = 0.65 + 0.35 * (self.time * 3.0).sin();
             let y = (sh - 40.0 * k).max(view.to_screen(vec2(0.0, 176.0)).y.min(sh - 40.0 * k));
             let msg = "Drag to aim the light";
@@ -754,52 +951,126 @@ impl App {
             let won = p.world.outcome == Outcome::Won;
             let a = ((p.end_t - 1.4) * 4.0).min(1.0);
             draw_rectangle(field.x, field.y, field.w, field.h, Color::new(0.0, 0.0, 0.0, 0.45 * a));
-            let pw = (field.w - 24.0).min(360.0 * k);
-            let bh = 50.0 * k;
-            let ph = (if won { 220.0 } else { 190.0 }) * k;
-            let r = Rect::new(fcx - pw / 2.0, field.y + (field.h - ph) / 2.0, pw, ph);
-            u.panel(r);
-            let cx = r.x + pw / 2.0;
-            if won {
-                u.text_shadow("Harbor safe!", cx, r.y + 30.0 * k, 26.0 * k, GOLD, Align::Center);
-                ui::stars_row(cx, r.y + 74.0 * k, 16.0 * k, p.world.stars());
-                let line = format!("Saved {} · wrecks {}{}", p.world.saved, p.world.wrecks, if p.new_best { " · new best" } else { "" });
-                let s = (15.0 * k).min((pw - 20.0) / (u.text_size(&line, 10.0).x / 10.0));
-                u.text(&line, cx, r.y + 112.0 * k, s, INK, Align::Center);
-                if p.level_no == LEVEL_COUNT {
-                    u.text("Every harbor on Pettu is safe tonight.", cx, r.y + 136.0 * k, (12.0 * k).min((pw - 20.0) / 30.0), INK_DIM, Align::Center);
+            let pw = (field.w - 24.0).min(380.0 * k);
+            let bh = (50.0 * k).min((field.h * 0.16).max(44.0));
+            match &p.mode {
+                PlayMode::Daily { date, .. } => {
+                    let ph = (252.0 * k).min(field.h - 14.0);
+                    let r = Rect::new(fcx - pw / 2.0, field.y + (field.h - ph) / 2.0, pw, ph);
+                    u.panel(r);
+                    let cx = r.x + pw / 2.0;
+                    let head = if won { "Daily Storm safe!" } else { "Lost in the storm" };
+                    let hcol = if won { GOLD } else { RED };
+                    u.text_shadow(head, cx, r.y + ph * 0.12, (24.0 * k).min(pw * 0.075), hcol, Align::Center);
+                    let sub = format!("Daily Storm · {date} · {}", daily::format_time(p.world.time));
+                    let s0 = (13.0 * k).min((pw - 24.0) / (u.text_size(&sub, 10.0).x / 10.0).max(1.0));
+                    u.text(&sub, cx, r.y + ph * 0.24, s0, INK_DIM, Align::Center);
+                    let stars = if won { p.world.stars() } else { 0 };
+                    ui::stars_row(cx, r.y + ph * 0.37, (14.0 * k).min(ph * 0.06), stars);
+
+                    // Per-boat outcome row in spawn order.
+                    let results = daily::boat_results(&p.world);
+                    let count = results.len().max(1) as f32;
+                    let step = ((pw - 36.0) / count).min(28.0 * k);
+                    let row_x = cx - step * (count - 1.0) * 0.5;
+                    let row_y = r.y + ph * 0.53;
+                    let icon_s = (step * 0.72).min(18.0 * k);
+                    for (i, &ok) in results.iter().enumerate() {
+                        let ix = row_x + i as f32 * step;
+                        if ok {
+                            ui::icon_boat(ix, row_y, icon_s, GOLD);
+                        } else {
+                            ui::icon_wreck(ix, row_y, icon_s * 0.75, RED);
+                        }
+                    }
+
+                    let line = format!(
+                        "{}/{} saved{}",
+                        p.world.saved,
+                        p.world.total_boats(),
+                        if p.new_best { " · new best" } else { "" }
+                    );
+                    let s1 = (15.0 * k).min((pw - 24.0) / (u.text_size(&line, 10.0).x / 10.0).max(1.0));
+                    u.text(&line, cx, r.y + ph * 0.66, s1, INK, Align::Center);
+
+                    let gap = 8.0 * k;
+                    let bw = (pw - 32.0 * k - gap * 2.0) / 3.0;
+                    let by = r.bottom() - bh - 14.0 * k;
+                    let mut bx = r.x + 16.0 * k;
+                    if u.button_primary("Share", Rect::new(bx, by, bw, bh), "Share") {
+                        action = Some("share");
+                    }
+                    bx += bw + gap;
+                    if u.button(Rect::new(bx, by, bw, bh), "Retry") {
+                        action = Some("retry");
+                    }
+                    bx += bw + gap;
+                    if u.button(Rect::new(bx, by, bw, bh), "Map") {
+                        action = Some("map");
+                    }
+                    if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
+                        action = Some(if won { "share" } else { "retry" });
+                    }
                 }
-            } else {
-                u.text_shadow("Lost to the rocks", cx, r.y + 30.0 * k, 24.0 * k, RED, Align::Center);
-                let line = format!("Wrecks {} of {} allowed", p.world.wrecks, p.world.level.allowed_wrecks);
-                u.text(&line, cx, r.y + 66.0 * k, 15.0 * k, INK, Align::Center);
-                let tip = "Tip: sweep back before a boat's ring runs out";
-                let s = (13.0 * k).min((pw - 20.0) / (u.text_size(tip, 10.0).x / 10.0));
-                u.text(tip, cx, r.y + 92.0 * k, s, INK_DIM, Align::Center);
-            }
-            let has_next = won && p.level_no < LEVEL_COUNT;
-            let n = if has_next { 3.0 } else { 2.0 };
-            let gap = 10.0 * k;
-            let bw = (pw - 32.0 * k - gap * (n - 1.0)) / n;
-            let by = r.bottom() - bh - 16.0 * k;
-            let mut bx = r.x + 16.0 * k;
-            if u.button(Rect::new(bx, by, bw, bh), "Retry") {
-                action = Some("retry");
-            }
-            bx += bw + gap;
-            if u.button(Rect::new(bx, by, bw, bh), "Map") {
-                action = Some("map");
-            }
-            bx += bw + gap;
-            if has_next && u.button_primary("Next", Rect::new(bx, by, bw, bh), "Next") {
-                action = Some("next");
-            }
-            if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
-                action = Some(if has_next { "next" } else if won { "map" } else { "retry" });
+                PlayMode::Campaign(level_no) => {
+                    let level_no = *level_no;
+                    let ph = (if won { 220.0 } else { 190.0 }) * k;
+                    let r = Rect::new(fcx - pw / 2.0, field.y + (field.h - ph) / 2.0, pw, ph);
+                    u.panel(r);
+                    let cx = r.x + pw / 2.0;
+                    if won {
+                        u.text_shadow("Harbor safe!", cx, r.y + 30.0 * k, 26.0 * k, GOLD, Align::Center);
+                        ui::stars_row(cx, r.y + 74.0 * k, 16.0 * k, p.world.stars());
+                        let line = format!("Saved {} · wrecks {}{}", p.world.saved, p.world.wrecks, if p.new_best { " · new best" } else { "" });
+                        let s = (15.0 * k).min((pw - 20.0) / (u.text_size(&line, 10.0).x / 10.0));
+                        u.text(&line, cx, r.y + 112.0 * k, s, INK, Align::Center);
+                        if level_no == LEVEL_COUNT {
+                            u.text("Every harbor on Pettu is safe tonight.", cx, r.y + 136.0 * k, (12.0 * k).min((pw - 20.0) / 30.0), INK_DIM, Align::Center);
+                        }
+                    } else {
+                        u.text_shadow("Lost to the rocks", cx, r.y + 30.0 * k, 24.0 * k, RED, Align::Center);
+                        let line = format!("Wrecks {} of {} allowed", p.world.wrecks, p.world.level.allowed_wrecks);
+                        u.text(&line, cx, r.y + 66.0 * k, 15.0 * k, INK, Align::Center);
+                        let tip = "Tip: sweep back before a boat's ring runs out";
+                        let s = (13.0 * k).min((pw - 20.0) / (u.text_size(tip, 10.0).x / 10.0));
+                        u.text(tip, cx, r.y + 92.0 * k, s, INK_DIM, Align::Center);
+                    }
+                    let has_next = won && level_no < LEVEL_COUNT;
+                    let n = if has_next { 3.0 } else { 2.0 };
+                    let gap = 10.0 * k;
+                    let bw = (pw - 32.0 * k - gap * (n - 1.0)) / n;
+                    let by = r.bottom() - bh - 16.0 * k;
+                    let mut bx = r.x + 16.0 * k;
+                    if u.button(Rect::new(bx, by, bw, bh), "Retry") {
+                        action = Some("retry");
+                    }
+                    bx += bw + gap;
+                    if u.button(Rect::new(bx, by, bw, bh), "Map") {
+                        action = Some("map");
+                    }
+                    bx += bw + gap;
+                    if has_next && u.button_primary("Next", Rect::new(bx, by, bw, bh), "Next") {
+                        action = Some("next");
+                    }
+                    if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
+                        action = Some(if has_next { "next" } else if won { "map" } else { "retry" });
+                    }
+                }
             }
         }
 
-        let n = p.level_no;
+        let mode = p.mode.clone();
+        if action == Some("share") {
+            if let PlayMode::Daily { date, .. } = &mode {
+                let won = p.world.outcome == Outcome::Won;
+                let stars = if won { p.world.stars() } else { 0 };
+                let results = daily::boat_results(&p.world);
+                let txt = daily::share_text(date, &results, won, stars, p.world.time);
+                platform::share(&txt);
+                self.audio.play(Sfx::Click);
+                dlog(self.debug, &format!(r#"{{"ev":"share","text":"{}"}}"#, json_escape(&txt)));
+            }
+        }
         self.play = Some(p);
         match action {
             Some("resume") => {
@@ -809,8 +1080,15 @@ impl App {
                 self.audio.play(Sfx::Click);
                 dlog(self.debug, r#"{"ev":"pause","paused":false}"#);
             }
-            Some("retry") => self.start_level(n),
-            Some("next") => self.start_level((n + 1).min(LEVEL_COUNT)),
+            Some("retry") => match mode {
+                PlayMode::Campaign(n) => self.start_level(n),
+                PlayMode::Daily { .. } => self.start_daily(),
+            },
+            Some("next") => {
+                if let PlayMode::Campaign(n) = mode {
+                    self.start_level((n + 1).min(LEVEL_COUNT));
+                }
+            }
             Some("map") => {
                 self.audio.play(Sfx::Click);
                 self.map_sel = self.progress.unlocked();

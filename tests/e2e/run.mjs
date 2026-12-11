@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BASE = (process.env.BASE_URL || process.argv.find(a => a.startsWith('http')) || 'http://127.0.0.1:8000').replace(/\/$/, '');
-const MODE = process.argv.find(a => ['shots', 'session', 'all'].includes(a)) || 'all';
+const MODE = process.argv.find(a => ['shots', 'session', 'daily', 'all'].includes(a)) || 'all';
 const SHOTS = join(HERE, 'shots');
 mkdirSync(SHOTS, { recursive: true });
 
@@ -300,6 +300,118 @@ async function firstSession(browser, vp) {
   console.log(`session ok: ${label}`);
 }
 
+// ------------------------------------------------------------------- daily
+
+function assertShareFormat(text, date, boats) {
+  const lines = text.split('\n');
+  if (lines.length !== 3) throw new Error(`share text should have 3 lines, got: ${JSON.stringify(text)}`);
+  if (lines[0] !== `Pettu Lighthouse · Daily Storm ${date}`) {
+    throw new Error(`unexpected share header: ${JSON.stringify(lines[0])}`);
+  }
+  const re = /^🌩️ ([⛵💥]+) (\d+)\/(\d+) saved ([★☆]{3}) (\d+:\d{2})$/;
+  const m = lines[1].match(re);
+  if (!m) throw new Error(`unexpected share body: ${JSON.stringify(lines[1])}`);
+  const icons = [...m[1]];
+  if (icons.length !== boats || Number(m[3]) !== boats) {
+    throw new Error(`expected ${boats} boats in share line, got ${JSON.stringify(lines[1])}`);
+  }
+  const savedCount = icons.filter(c => c === '⛵').length;
+  if (savedCount !== Number(m[2])) {
+    throw new Error(`saved emoji count ${savedCount} != ${m[2]} in ${JSON.stringify(lines[1])}`);
+  }
+  if (lines[2] !== 'https://knybbe.github.io/pettu-lighthouse/?daily') {
+    throw new Error(`unexpected share url: ${JSON.stringify(lines[2])}`);
+  }
+}
+
+async function runDailyOnce(browser, vp, mode, date) {
+  const label = `daily-${mode}-${vp.name}`;
+  const { context, page, game } = await newGame(browser, vp, 'dark', label);
+  if (mode === 'share') {
+    await page.addInitScript(() => {
+      window.__shared = [];
+      Object.defineProperty(navigator, 'share', {
+        configurable: true,
+        value: async (data) => { window.__shared.push(data?.text ?? ''); },
+      });
+    });
+  } else {
+    await page.addInitScript(() => {
+      window.__copied = [];
+      Object.defineProperty(navigator, 'share', { configurable: true, value: undefined });
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async (text) => { window.__copied.push(text); } },
+      });
+    });
+  }
+
+  await page.goto(`${BASE}/?daily=${date}&debug=1`);
+  await game.waitFor(e => e.ev === 'state' && e.screen === 'title', 'title');
+  await sleep(400);
+  // Tapping title with ?daily=YYYY-MM-DD goes straight into Daily Storm.
+  let m = game.mark();
+  await press(page, vp, vp.width / 2, vp.height * 0.58);
+  const dailyEv = await game.next(e => e.ev === 'daily', 'daily event', 30000, m);
+  if (dailyEv.date !== date) throw new Error(`expected daily date ${date}, got ${dailyEv.date}`);
+
+  console.log(`[${label}] daily seed=${dailyEv.seed} hash=${dailyEv.hash} boats=${dailyEv.boats}`);
+  let done = null;
+  game.next(e => e.ev === 'win' || e.ev === 'lose', 'daily finish', 150000, m).then(e => { done = e; }).catch(() => {});
+  if (mode === 'share') {
+    await aimAway(game, vp, () => done, 120000);
+  } else {
+    await steer(game, vp, 150000, () => done);
+  }
+  if (!done) throw new Error(`[${label}] daily run did not finish`);
+  await sleep(1800);
+  await page.screenshot({ path: join(SHOTS, `${label}-result.png`) });
+
+  const shareBtn = await game.button('Share', 8000);
+  m = game.mark();
+  await press(page, vp, shareBtn.x, shareBtn.y);
+  const shareEv = await game.next(e => e.ev === 'share', 'share event', 10000, m);
+  await sleep(400);
+  await page.screenshot({ path: join(SHOTS, `${label}-shared.png`) });
+
+  const delivered = await page.evaluate((m) => (m === 'share' ? window.__shared : window.__copied), mode);
+  if (!delivered || delivered.length !== 1) {
+    throw new Error(`[${label}] expected 1 ${mode} call, got ${JSON.stringify(delivered)}`);
+  }
+  if (delivered[0] !== shareEv.text) {
+    throw new Error(`[${label}] JS share text did not match Rust event`);
+  }
+  assertShareFormat(delivered[0], date, dailyEv.boats);
+
+  const toastText = await page.locator('#toast-txt').textContent();
+  const wantToast = mode === 'share' ? 'Shared!' : 'Copied!';
+  if (toastText !== wantToast) {
+    throw new Error(`[${label}] expected toast "${wantToast}", got "${toastText}"`);
+  }
+
+  // Return to map and verify the daily button is present with saved best.
+  const mapBtn = await game.button('Map', 8000);
+  m = game.mark();
+  await press(page, vp, mapBtn.x, mapBtn.y);
+  await game.next(e => e.ev === 'state' && e.screen === 'map', 'map after daily', 30000, m);
+  await game.button('daily', 8000);
+
+  game.assertClean();
+  await context.close();
+  console.log(`daily ok: ${label} (${done.ev} ${done.saved}/${done.total})`);
+  return { seed: dailyEv.seed, hash: dailyEv.hash };
+}
+
+async function dailyTest(browser) {
+  const date = '2026-12-11';
+  const a = await runDailyOnce(browser, VIEWPORTS[0], 'share', date);
+  const b = await runDailyOnce(browser, VIEWPORTS[4], 'clipboard', date);
+  if (a.seed !== b.seed || a.hash !== b.hash) {
+    throw new Error(`Daily Storm not deterministic! run1=${JSON.stringify(a)} run2=${JSON.stringify(b)}`);
+  }
+  console.log(`daily determinism ok: seed=${a.seed} hash=${a.hash}`);
+}
+
 // -------------------------------------------------------------------- main
 
 const browser = await launch();
@@ -309,6 +421,7 @@ try {
     await firstSession(browser, VIEWPORTS[0]);
     await firstSession(browser, VIEWPORTS[4]);
   }
+  if (MODE === 'all' || MODE === 'daily') await dailyTest(browser);
   if (MODE === 'all' || MODE === 'shots') await screenshotMatrix(browser);
 } catch (e) {
   failed = true;

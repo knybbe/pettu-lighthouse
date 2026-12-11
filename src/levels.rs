@@ -88,8 +88,17 @@ fn route_n() -> Vec<Vec2> {
     pts(&[(80.0, 2.0), (66.0, 32.0), (50.0, 52.0), (52.0, 90.0), (64.0, 118.0), (90.0, 113.0)])
 }
 
+/// All eight named archipelago channels (NE, NW, E, W, S, SW, SE, N).
+pub fn all_routes() -> [Vec<Vec2>; 8] {
+    [route_ne(), route_nw(), route_e(), route_w(), route_s(), route_sw(), route_se(), route_n()]
+}
+
 /// Minimum free water between a channel centre line and a rock edge.
 pub const CHANNEL_CLEARANCE: f32 = 5.5;
+
+pub fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+    (seg_closest(p, a, b) - p).length()
+}
 
 fn seg_closest(p: Vec2, a: Vec2, b: Vec2) -> Vec2 {
     let ab = b - a;
@@ -99,7 +108,7 @@ fn seg_closest(p: Vec2, a: Vec2, b: Vec2) -> Vec2 {
 
 /// Rocks are authored roughly; nudge any that crowd a channel of this level
 /// so every channel keeps a navigable width. Deterministic.
-fn settle_rocks(mut l: Level) -> Level {
+pub fn settle_rocks(mut l: Level) -> Level {
     for _ in 0..12 {
         let mut moved = false;
         for rock in l.rocks.iter_mut() {
@@ -320,12 +329,6 @@ fn level_raw(n: usize) -> Level {
 mod tests {
     use super::*;
     use crate::sim::*;
-
-    fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f32 {
-        let ab = b - a;
-        let t = ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
-        (a + ab * t - p).length()
-    }
 
     #[test]
     fn channels_are_clear() {

@@ -1,7 +1,7 @@
-//! Tiny platform bridge: console logging, persistent storage and URL query
-//! parameters. On the web these call functions registered by the `pettu`
-//! miniquad JS plugin in web/index.html; natively they use stdout, a file and
-//! environment variables.
+//! Tiny platform bridge: console logging, persistent storage, URL query
+//! parameters and share/clipboard. On the web these call functions registered
+//! by the `pettu` miniquad JS plugin in web/index.html; natively they use
+//! stdout, a file and environment variables.
 
 #[cfg(target_arch = "wasm32")]
 mod imp {
@@ -11,6 +11,8 @@ mod imp {
         fn pettu_store_set(kptr: *const u8, klen: u32, vptr: *const u8, vlen: u32);
         fn pettu_store_get(kptr: *const u8, klen: u32, buf: *mut u8, buf_len: u32) -> i32;
         fn pettu_query_int(kptr: *const u8, klen: u32) -> i32;
+        fn pettu_query_str(kptr: *const u8, klen: u32, buf: *mut u8, buf_len: u32) -> i32;
+        fn pettu_share(ptr: *const u8, len: u32);
         fn pettu_ready();
     }
 
@@ -41,6 +43,20 @@ mod imp {
     pub fn query_int(key: &str) -> Option<i32> {
         let v = unsafe { pettu_query_int(key.as_ptr(), key.len() as u32) };
         (v >= 0).then_some(v)
+    }
+
+    pub fn query_str(key: &str) -> Option<String> {
+        let mut buf = vec![0u8; 128];
+        let n = unsafe { pettu_query_str(key.as_ptr(), key.len() as u32, buf.as_mut_ptr(), buf.len() as u32) };
+        if n < 0 {
+            return None;
+        }
+        buf.truncate(n as usize);
+        String::from_utf8(buf).ok()
+    }
+
+    pub fn share(text: &str) {
+        unsafe { pettu_share(text.as_ptr(), text.len() as u32) }
     }
 
     pub fn ready() {
@@ -84,7 +100,15 @@ mod imp {
             .filter(|v: &i32| *v >= 0)
     }
 
+    pub fn query_str(key: &str) -> Option<String> {
+        std::env::var(format!("PETTU_{}", key.to_uppercase())).ok()
+    }
+
+    pub fn share(text: &str) {
+        println!("{text}");
+    }
+
     pub fn ready() {}
 }
 
-pub use imp::{log, query_int, ready, store_get, store_set};
+pub use imp::{log, query_int, query_str, ready, share, store_get, store_set};
