@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Pettu Lighthouse</title>
+<meta name="description" content="Keep the lighthouse on Pettu island burning through a stormy archipelago night and guide the boats safely past the rocks. A tiny pixel-art browser game.">
+<meta name="theme-color" content="#050a16">
+<meta name="color-scheme" content="dark">
+<meta property="og:title" content="Pettu Lighthouse">
+<meta property="og:description" content="Guide boats through a stormy archipelago night with your lighthouse beam.">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23050a16'/%3E%3Cpath d='M8 4 16 0v9z' fill='%23ffd166' opacity='.55'/%3E%3Crect x='6' y='5' width='4' height='9' fill='%23eee'/%3E%3Crect x='6' y='8' width='4' height='2' fill='%23c33'/%3E%3Crect x='6' y='3' width='4' height='2' fill='%23ffd166'/%3E%3Crect x='5' y='14' width='6' height='2' fill='%23777'/%3E%3C/svg%3E">
+<style>
+html,body{margin:0;height:100%;background:#050a16;color:#f2ecd9;overflow:hidden;
+  overscroll-behavior:none;touch-action:none;-webkit-user-select:none;user-select:none;
+  -webkit-tap-highlight-color:transparent;font:16px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+#wrap{position:fixed;inset:0;box-sizing:border-box;background:#050a16;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#glcanvas{display:block;width:100%;height:100%;outline:none;touch-action:none;background:#050a16}
+#load{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;
+  background:radial-gradient(ellipse at 50% 38%,#11203a 0,#050a16 70%);transition:opacity .45s;z-index:2;text-align:center;padding:24px;box-sizing:border-box}
+#load.done{opacity:0;pointer-events:none}
+h1{margin:0;font-size:clamp(22px,7vw,40px);letter-spacing:.08em;color:#ffd166;text-shadow:2px 2px 0 #000}
+.lh{position:relative;width:140px;height:120px}
+.tower{position:absolute;left:62px;top:40px;width:16px;height:64px;background:linear-gradient(#eee 0 30%,#c33 30% 45%,#eee 45% 70%,#c33 70% 85%,#eee 85%)}
+.lamp{position:absolute;left:60px;top:28px;width:20px;height:12px;background:#ffd166;box-shadow:0 0 18px 6px rgba(255,209,102,.6)}
+.roof{position:absolute;left:58px;top:22px;width:24px;height:6px;background:#9a2a20}
+.rock{position:absolute;left:30px;top:100px;width:80px;height:16px;background:#4a4248;border-radius:4px 4px 0 0}
+.beam{position:absolute;left:70px;top:34px;width:220px;height:60px;margin-top:-30px;transform-origin:0 50%;
+  background:linear-gradient(90deg,rgba(255,209,102,.75),rgba(255,209,102,0));clip-path:polygon(0 45%,100% 0,100% 100%,0 55%);
+  animation:sweep 3.2s linear infinite}
+@keyframes sweep{from{transform:rotate(0)}to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.beam{animation-duration:12s}}
+#msg{min-height:1.4em;color:#cfd6e4}
+#err{display:none;max-width:420px;color:#ffb4a8;background:#2a0d10;border:2px solid #ff6b5b;padding:12px 16px}
+#err a{color:#ffd166}
+.badge{position:fixed;left:10px;bottom:calc(8px + env(safe-area-inset-bottom));font-size:12px;color:#9fb0c8;z-index:3}
+#load .badge{position:absolute}
+@media (prefers-color-scheme:light){
+  #load{background:radial-gradient(ellipse at 50% 38%,#24406b 0,#0b1730 75%)}
+  #msg{color:#e8eef8}
+}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="glcanvas" tabindex="1"></canvas></div>
+<div id="load">
+  <div class="lh" aria-hidden="true"><div class="beam"></div><div class="roof"></div><div class="lamp"></div><div class="tower"></div><div class="rock"></div></div>
+  <h1>Pettu Lighthouse</h1>
+  <div id="msg">Lighting the lamp…</div>
+  <div id="err" role="alert"></div>
+  <div class="badge">v__VERSION__ · __SHA__</div>
+</div>
+<script>
+(function(){
+  "use strict";
+  var msg = document.getElementById("msg"), errBox = document.getElementById("err"), loadEl = document.getElementById("load");
+  var failed = false, ready = false;
+  function fail(text){
+    if (failed || ready) return;
+    failed = true;
+    msg.textContent = "";
+    errBox.style.display = "block";
+    errBox.innerHTML = text + '<br><br><a href="" onclick="location.reload();return false">Reload</a>';
+  }
+  window.addEventListener("error", function(e){ if (!ready) fail("The game failed to start: " + (e.message || "script error")); });
+  window.addEventListener("unhandledrejection", function(e){ if (!ready) fail("The game failed to start: " + (e.reason && e.reason.message || e.reason)); });
+
+  // WebGL is required.
+  var probe = document.createElement("canvas");
+  var hasGL = !!(window.WebGLRenderingContext && (probe.getContext("webgl") || probe.getContext("experimental-webgl")));
+  if (!hasGL) { fail("Sorry — this game needs WebGL, which is unavailable or disabled in this browser. Try enabling hardware acceleration or another browser."); return; }
+  // miniquad reports fatal problems with alert(); show them in the page instead.
+  window.alert = function(t){ fail(String(t)); };
+
+  // Cap the device pixel ratio for performance on very dense screens.
+  var realDpr = window.devicePixelRatio || 1;
+  try { Object.defineProperty(window, "devicePixelRatio", { get: function(){ return Math.min(realDpr, 2); } }); } catch (e) {}
+
+  var canvas = document.getElementById("glcanvas");
+  canvas.addEventListener("pointerdown", function(){ canvas.focus(); });
+  document.addEventListener("gesturestart", function(e){ e.preventDefault(); });
+
+  function script(src){
+    return new Promise(function(res, rej){
+      var s = document.createElement("script");
+      s.src = src; s.onload = res; s.onerror = function(){ rej(new Error("could not load " + src)); };
+      document.body.appendChild(s);
+    });
+  }
+
+  function fetchWasm(url){
+    return fetch(url).then(function(r){
+      if (!r.ok) throw new Error("HTTP " + r.status + " for " + url);
+      var total = +r.headers.get("content-length") || 0;
+      if (!r.body || !window.ReadableStream) return r.arrayBuffer();
+      var reader = r.body.getReader(), chunks = [], got = 0;
+      function pump(){
+        return reader.read().then(function(x){
+          if (x.done) return;
+          chunks.push(x.value); got += x.value.length;
+          msg.textContent = total ? "Loading " + Math.min(99, Math.floor(got * 100 / total)) + "%" : "Loading " + Math.round(got / 1024) + " KB";
+          return pump();
+        });
+      }
+      return pump().then(function(){
+        var buf = new Uint8Array(got), o = 0;
+        chunks.forEach(function(c){ buf.set(c, o); o += c.length; });
+        return buf.buffer;
+      });
+    });
+  }
+
+  function pettuPlugin(){
+    var params = new URLSearchParams(location.search);
+    function str(p, l){ return UTF8ToString(p, l); }
+    miniquad_add_plugin({
+      name: "pettu",
+      version: 1,
+      register_plugin: function(io){
+        io.env.pettu_log = function(p, l){ console.log(str(p, l)); };
+        io.env.pettu_store_set = function(kp, kl, vp, vl){ try { localStorage.setItem(str(kp, kl), str(vp, vl)); } catch (e) {} };
+        io.env.pettu_store_get = function(kp, kl, buf, len){
+          var v = null;
+          try { v = localStorage.getItem(str(kp, kl)); } catch (e) {}
+          if (v === null) return -1;
+          var bytes = new TextEncoder().encode(v);
+          var n = Math.min(bytes.length, len);
+          new Uint8Array(wasm_memory.buffer, buf, n).set(bytes.subarray(0, n));
+          return n;
+        };
+        io.env.pettu_query_int = function(kp, kl){
+          var v = params.get(str(kp, kl));
+          if (v === null) return -1;
+          var n = parseInt(v, 10);
+          return isNaN(n) || n < 0 ? (v === "" ? 1 : -1) : n;
+        };
+        io.env.pettu_ready = function(){
+          ready = true;
+          loadEl.classList.add("done");
+          setTimeout(function(){ loadEl.style.display = "none"; }, 500);
+          canvas.focus();
+        };
+      }
+    });
+  }
+
+  function start(){
+    msg.textContent = "Loading 0%";
+    // The vendored bundle's quad_net plugin assigns an undeclared global in strict mode.
+    window.register_plugin = undefined;
+    Promise.all([fetchWasm("pettu-lighthouse.wasm"), script("mq_js_bundle.js")]).then(function(res){
+      msg.textContent = "Starting…";
+      pettuPlugin();
+      var url = URL.createObjectURL(new Blob([res[0]], { type: "application/wasm" }));
+      load(url);
+      setTimeout(function(){ if (!ready) fail("The game is taking unusually long to start. Your browser may not support WebAssembly or WebGL."); }, 20000);
+    }).catch(function(e){ fail("Could not load the game: " + e.message); });
+  }
+  // Fetch only after the loading screen has painted.
+  requestAnimationFrame(function(){ setTimeout(start, 0); });
+})();
+</script>
+</body>
+</html>
