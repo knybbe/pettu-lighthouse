@@ -1,0 +1,12 @@
+{
+  "name": "pettu-lighthouse-e2e",
+  "private": true,
+  "type": "module",
+  "description": "Playwright screenshot matrix and first-session smoke test for Pettu Lighthouse",
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.66.0"
+  }
+}
