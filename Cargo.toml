@@ -3,7 +3,7 @@ name = "pettu-lighthouse"
 version = "0.1.0"
 edition = "2021"
 description = "Lighthouse keeper on Pettu island: guide boats through a stormy archipelago night."
-license = "MIT"
+license-file = "LICENSE"
 publish = false
 
 [features]

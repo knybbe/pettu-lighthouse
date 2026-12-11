@@ -313,7 +313,10 @@ impl App {
         let base = u.text_size(title, 10.0).x / 10.0;
         let size = ((sw * 0.86) / base).min(56.0 * k);
         let cy = sh * 0.30;
-        draw_rectangle(0.0, cy - size * 1.6, sw, size * 3.6, Color::new(0.0, 0.02, 0.06, 0.55));
+        let band_top = (cy - size * 1.9).max(8.0);
+        let band_h = (cy + size * 1.9 - band_top).max(size * 3.6);
+        draw_rectangle(0.0, band_top, sw, band_h, Color::new(0.0, 0.02, 0.06, 0.58));
+        u.pill("PREVIEW", sw / 2.0, cy - size * 1.15, (11.0 * k).max(10.0), Align::Center);
         u.text_shadow(title, sw / 2.0, cy, size, GOLD, Align::Center);
         u.text_shadow("Särkisalo archipelago · a stormy night", sw / 2.0, cy + size * 1.05, (size * 0.36).max(14.0), INK, Align::Center);
         let blink = 0.55 + 0.45 * (self.time * 3.0).sin().abs();
@@ -403,9 +406,13 @@ impl App {
         }
 
         // Top bar.
-        u.text_shadow("Pettu Archipelago", 14.0, hud / 2.0, 20.0 * k, GOLD, Align::Left);
         let b = 44.0 * k;
         let mute_r = Rect::new(sw - b - 6.0, 6.0, b, b);
+        let preview_r = u.pill("PREVIEW", mute_r.x - 10.0, hud / 2.0, (11.0 * k).max(10.0), Align::Right);
+        let title_max = (preview_r.x - 24.0).max(80.0);
+        let map_title = "Pettu Archipelago";
+        let map_ts = (20.0 * k).min(title_max / (u.text_size(map_title, 10.0).x / 10.0).max(1.0));
+        u.text_shadow(map_title, 14.0, hud / 2.0, map_ts, GOLD, Align::Left);
         let mute = u.button_frame("mute", mute_r);
         ui::icon_speaker(mute_r, INK, self.audio.muted);
 
@@ -415,7 +422,7 @@ impl App {
         draw_rectangle(0.0, fy, sw, foot, Color::new(0.02, 0.04, 0.09, 0.85));
         let play_w = 96.0 * k;
         let play_r = Rect::new(sw - play_w - 8.0, fy + 6.0, play_w, foot - 12.0);
-        let play = u.button(play_r, "Play");
+        let play = u.button_primary("Play", play_r, "Play");
         let label = format!("{} · {}", sel, l.name);
         let maxw = sw - play_w - 28.0;
         let size = (16.0 * k).min(maxw / (u.text_size(&label, 10.0).x / 10.0));
@@ -784,7 +791,7 @@ impl App {
                 action = Some("map");
             }
             bx += bw + gap;
-            if has_next && u.button(Rect::new(bx, by, bw, bh), "Next") {
+            if has_next && u.button_primary("Next", Rect::new(bx, by, bw, bh), "Next") {
                 action = Some("next");
             }
             if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {

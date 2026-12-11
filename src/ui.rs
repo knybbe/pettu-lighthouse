@@ -9,7 +9,11 @@ pub const GOLD: Color = Color::new(1.0, 0.82, 0.38, 1.0);
 pub const PANEL: Color = Color::new(0.04, 0.07, 0.13, 0.92);
 pub const PANEL_EDGE: Color = Color::new(0.95, 0.78, 0.40, 1.0);
 pub const BTN: Color = Color::new(0.09, 0.14, 0.24, 0.95);
-pub const BTN_HOT: Color = Color::new(0.16, 0.24, 0.38, 1.0);
+pub const BTN_HOT: Color = Color::new(0.14, 0.24, 0.39, 1.0);
+/// Yearly Labs dark-mode primary sky-blue accent (`hsl(198, 93.2%, 59.6%)`).
+pub const ACCENT: Color = Color::new(0.22, 0.74, 0.97, 1.0);
+pub const ACCENT_INK: Color = Color::new(0.03, 0.055, 0.10, 1.0);
+pub const ACCENT_HOT: Color = Color::new(0.49, 0.83, 0.99, 1.0);
 pub const RED: Color = Color::new(1.0, 0.36, 0.30, 1.0);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -150,7 +154,8 @@ impl Ui {
         let b = (2.0 * self.k).round();
         let fill = if active || (hot && !self.p.down) { BTN_HOT } else { BTN };
         draw_rectangle(r.x, r.y, r.w, r.h, fill);
-        draw_rectangle_lines(r.x, r.y, r.w, r.h, b, if active { GOLD } else { Color::new(0.55, 0.62, 0.75, 0.9) });
+        let edge = if active { GOLD } else if hot { ACCENT } else { Color::new(0.32, 0.52, 0.72, 0.85) };
+        draw_rectangle_lines(r.x, r.y, r.w, r.h, b, edge);
         self.p.released && hot && pressed_inside
     }
 
@@ -159,6 +164,54 @@ impl Ui {
         let size = (r.h * 0.42).min(22.0 * self.k);
         self.text(label, r.x + r.w / 2.0, r.y + r.h / 2.0, size, INK, Align::Center);
         clicked
+    }
+
+    /// Accent-styled primary button using the Yearly Labs sky-blue primary token.
+    pub fn button_primary(&mut self, id: &str, r: Rect, label: &str) -> bool {
+        self.buttons.push((id.to_string(), r));
+        let hot = self.hot(r);
+        let pressed_inside = self.p.press_at.is_some_and(|s| r.contains(s));
+        if self.p.pressed && hot {
+            self.p.consumed = true;
+        }
+        let active = pressed_inside && self.p.down;
+        let b = (2.0 * self.k).round();
+        let fill = if active || (hot && !self.p.down) { ACCENT_HOT } else { ACCENT };
+        draw_rectangle(r.x, r.y, r.w, r.h, fill);
+        draw_rectangle_lines(r.x, r.y, r.w, r.h, b, if active { GOLD } else { ACCENT_HOT });
+        let max_w = (r.w - 14.0).max(20.0);
+        let base = (self.text_size(label, 10.0).x / 10.0).max(0.5);
+        let size = (r.h * 0.42).min(20.0 * self.k).min(max_w / base).max(11.0);
+        self.text(label, r.x + r.w / 2.0, r.y + r.h / 2.0, size, ACCENT_INK, Align::Center);
+        self.p.released && hot && pressed_inside
+    }
+
+    /// Small sky-blue pill badge (e.g. "PREVIEW") drawn at `(x, cy)` with alignment.
+    pub fn pill(&self, label: &str, x: f32, cy: f32, size: f32, align: Align) -> Rect {
+        let tw = self.text_size(label, size).x;
+        let px = size * 0.65;
+        let h = (size * 1.65).round();
+        let w = (tw + px * 2.0).round();
+        let rx = match align {
+            Align::Left => x,
+            Align::Center => x - w / 2.0,
+            Align::Right => x - w,
+        };
+        let ry = (cy - h / 2.0).round();
+        let r = h * 0.5;
+        let mid_w = (w - h).max(0.0);
+        // Outer accent border (seamless rounded pill), then inner dark fill.
+        draw_circle(rx + r, ry + r, r, ACCENT);
+        draw_circle(rx + w - r, ry + r, r, ACCENT);
+        draw_rectangle(rx + r, ry, mid_w, h, ACCENT);
+        let b = 1.5;
+        let ir = (r - b).max(1.0);
+        let fill = Color::new(0.05, 0.11, 0.20, 0.95);
+        draw_circle(rx + r, ry + r, ir, fill);
+        draw_circle(rx + w - r, ry + r, ir, fill);
+        draw_rectangle(rx + r, ry + b, mid_w, (h - b * 2.0).max(1.0), fill);
+        self.text(label, rx + w / 2.0, cy, size, ACCENT, Align::Center);
+        Rect::new(rx, ry, w, h)
     }
 }
 

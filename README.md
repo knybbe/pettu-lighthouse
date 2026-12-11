@@ -85,3 +85,9 @@ WAVs synthesised in Rust at runtime.
 ## Credits
 
 Made for Newborg Game Labs. Design and code: Kim Nyberg.
+
+## Licence
+
+© 2026 Kim Nyberg. All rights reserved. See [LICENSE](LICENSE).
+
+Third-party Rust crates (such as macroquad and its dependencies, licensed under MIT / Apache-2.0) retain their own licences.
