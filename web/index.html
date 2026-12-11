@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Pettu Lighthouse</title>
 <meta name="description" content="Keep the lighthouse on Pettu island burning through a stormy archipelago night and guide the boats safely past the rocks. A tiny pixel-art browser game.">
 <meta name="color-scheme" content="light dark">
@@ -115,7 +115,7 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
 </head>
 <body>
 <main id="wrap">
-  <canvas id="glcanvas" tabindex="0" role="application" aria-label="Pettu Lighthouse: guide boats past the rocks with your lighthouse beam. Drag or move the mouse to aim the beam, or use A and D or Left and Right arrow keys. Press P to pause, M to toggle sound, and R to retry."></canvas>
+  <canvas id="glcanvas" tabindex="0" role="application" aria-label="Pettu Lighthouse: guide boats past the rocks with your lighthouse beam. On touch screens aim the beam with the joystick in the bottom corner; with a mouse, move it to aim; or use A and D or Left and Right arrow keys. Press P to pause, M to toggle sound, and R to retry."></canvas>
   <nav id="a11y-controls" class="a11y-layer" aria-label="Game controls"></nav>
   <div id="load">
     <div class="card">
@@ -163,6 +163,7 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
         btn.textContent = item.label;
         btn.dataset.code = String(item.code);
         btn.dataset.arg = String(item.arg || 0);
+        if (item.id) btn.dataset.id = item.id;
         btn.addEventListener("click", function(){
           if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.pettu_action === "function") {
             wasm_exports.pettu_action(item.code, item.arg || 0);
@@ -177,9 +178,24 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
     a11yEl.textContent = "";
     a11yEl.appendChild(frag);
     if (refocus) refocus.focus();
+    else if (active) reportFocus(0, 0);
     if (data.announce) announceLive(data.announce);
   }
   window.pettu_sync = pettu_sync;
+  // Tell the game which hidden button has keyboard focus so it can draw a
+  // focus ring on the matching canvas control.
+  function reportFocus(code, arg){
+    if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.pettu_focus === "function") {
+      wasm_exports.pettu_focus(code, arg);
+    }
+  }
+  a11yEl.addEventListener("focusin", function(e){
+    var b = e.target;
+    if (b && b.dataset && b.dataset.code) reportFocus(+b.dataset.code, +(b.dataset.arg || 0));
+  });
+  a11yEl.addEventListener("focusout", function(e){
+    if (!a11yEl.contains(e.relatedTarget)) reportFocus(0, 0);
+  });
   function hideToast(){
     clearTimeout(toastTimer);
     if (typeof toastEl.hidePopover === "function") { try { toastEl.hidePopover(); } catch (e) {} }
@@ -338,6 +354,9 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
         };
         io.env.pettu_share = function(p, l){ doShare(str(p, l)); };
         io.env.pettu_sync = function(p, l){ pettu_sync(str(p, l)); };
+        io.env.pettu_coarse_pointer = function(){
+          try { return window.matchMedia("(pointer: coarse)").matches ? 1 : 0; } catch (e) { return 0; }
+        };
         io.env.pettu_ready = function(){
           ready = true;
           loadEl.classList.add("done");

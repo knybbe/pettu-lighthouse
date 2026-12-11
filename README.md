@@ -1,6 +1,6 @@
 # Pettu Lighthouse
 
-A small pixel-art browser game (v0.1.1, Preview). You are the lighthouse keeper on
+A small pixel-art browser game (v0.1.2, Preview). You are the lighthouse keeper on
 Pettu island in the Särkisalo archipelago, Finland, on a stormy night. Boats
 feel their way through the dark toward the little harbor below the lighthouse.
 Swing the beam to show them the channel. A captain only follows the channel
@@ -21,7 +21,8 @@ Play: https://knybbe.github.io/pettu-lighthouse/ (placeholder)
 
 | Action | Touch | Mouse | Keyboard |
 | --- | --- | --- | --- |
-| Aim the beam | drag anywhere on the sea; the beam turns toward your finger | the beam follows the cursor (no button needed) | A / D or Left / Right |
+| Aim the beam | on-screen joystick in a bottom corner: the beam turns to the direction you push | the beam follows the cursor (no button needed) | A / D or Left / Right |
+| Joystick side | "Joystick: right / left" button on the title screen and pause menu | same | Tab to the hidden "Joystick" button, Enter |
 | Pause | pause button (top left) | click it | P or Esc |
 | Restart level | Pause → Retry | | R |
 | Mute | speaker button (top right / bottom left in landscape) | click it | M |
@@ -29,6 +30,20 @@ Play: https://knybbe.github.io/pettu-lighthouse/ (placeholder)
 
 The beam has a top rotation speed and a little inertia, so swinging across
 the map takes time. That delay is where the tension comes from.
+
+**Touch joystick.** On touch screens the beam is steered only with the
+joystick (bottom right by default; switch to left on the title screen or in
+the pause menu, saved in `localStorage` as `pettu-lighthouse-joystick-side`).
+Aiming is absolute: push the stick toward where you want the light and the
+beam turns there at its normal speed. The centre 20 % of the stick is a dead
+zone that keeps the last direction, and letting go leaves the beam where you
+pointed. Touches that start elsewhere on the sea do nothing, so you can't
+swing the light by accident, and a second finger can still tap HUD buttons
+while your thumb is on the stick. On desktop the joystick only appears after
+touch input, and it hides again when you use the mouse.
+
+**Keyboard.** Tab moves through hidden accessible buttons for the current
+screen. The matching canvas button gets a bright focus ring.
 
 ## Build and run
 
@@ -69,7 +84,11 @@ environment and save progress under `~/.local/share/pettu-lighthouse/`.
 - `?debug=1` logs machine-readable lines to the browser console (`PETTU {...}`),
   including state transitions, daily seed and layout hash, boat positions in
   CSS pixels every 250 ms (`"ev":"boats"`), `spawn`/`saved`/`wreck`/`win`/`lose`
-  events, share payloads, and button rectangles (`"ev":"ui"`).
+  events, share payloads, and button rectangles (`"ev":"ui"`). The `boats` lines
+  also carry the beam angle and joystick state (`side`, `visible`, centre,
+  radius, knob offset, target). `"ev":"joy"` logs joystick layout changes,
+  `"ev":"joyside"` logs side toggles, and `"ev":"focus"` logs the canvas
+  control that has keyboard focus (id and rect).
 
 ### Tests
 
@@ -80,7 +99,8 @@ BASE_URL=http://127.0.0.1:8000 node run.mjs   # session + daily + screenshot mat
 ```
 
 You can also run a single e2e target with `node run.mjs session`,
-`node run.mjs daily`, or `node run.mjs shots`.
+`node run.mjs daily`, `node run.mjs a11y`, `node run.mjs joystick` or
+`node run.mjs shots`.
 
 ## Tech
 

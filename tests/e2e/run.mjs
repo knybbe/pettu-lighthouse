@@ -8,6 +8,10 @@
 //    purpose, retry, win by steering the beam toward boats reported by the
 //    ?debug=1 console telemetry, then check level 2 is unlocked on the map.
 //    The same smoke runs at 1440x900 with a mouse.
+// 3. Joystick (412x915 touch): steer only via the on-screen joystick to win
+//    level 1 with the Right and Left settings, check a centre-screen drag does
+//    not move the beam, multi-touch pause, side persistence; desktop shows the
+//    stick only after touch input. a11y also checks the keyboard focus ring.
 // Fails on any console error or page error.
 
 import { chromium } from 'playwright';
@@ -18,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BASE = (process.env.BASE_URL || process.argv.find(a => a.startsWith('http')) || 'http://127.0.0.1:8000').replace(/\/$/, '');
-const MODE = process.argv.find(a => ['shots', 'session', 'daily', 'a11y', 'all'].includes(a)) || 'all';
+const MODE = process.argv.find(a => ['shots', 'session', 'daily', 'a11y', 'joystick', 'all'].includes(a)) || 'all';
 const SHOTS = join(HERE, 'shots');
 mkdirSync(SHOTS, { recursive: true });
 
@@ -47,6 +51,7 @@ class Game {
     this.errors = [];
     this.boats = null;
     this.ui = null;
+    this.joy = null;
     page.on('console', msg => {
       const text = msg.text();
       if (msg.type() === 'error') this.errors.push(`console.error: ${text}`);
@@ -55,6 +60,7 @@ class Game {
       try { ev = JSON.parse(text.slice(6)); } catch { this.errors.push(`bad telemetry: ${text}`); return; }
       ev._at = Date.now();
       if (ev.ev === 'boats') this.boats = ev;
+      else if (ev.ev === 'joy') { this.joy = ev; this.events.push(ev); }
       else {
         if (ev.ev === 'ui') this.ui = ev;
         this.events.push(ev);
@@ -145,14 +151,30 @@ async function screenshotMatrix(browser) {
       await sleep(1200);
       await page.screenshot({ path: join(SHOTS, `${label}-4-level-intro.png`) });
       // Aim at the first boat for a bit so the shot shows the beam on a boat.
-      await steer(game, vp, 4000);
-      await page.screenshot({ path: join(SHOTS, `${label}-5-level.png`) });
+      const held = await steer(game, vp, 4000, () => false, true);
+      await page.screenshot({ path: join(SHOTS, `${label}-5-level${vp.mobile ? '-joystick-right' : ''}.png`) });
+      await held.up();
       const pause = await game.button('pause');
       const pm = game.mark();
       await press(page, vp, pause.x, pause.y);
       await game.next(e => e.ev === 'pause' && e.paused, 'pause', 10000, pm);
       await sleep(400);
       await page.screenshot({ path: join(SHOTS, `${label}-6-paused.png`) });
+      if (vp.mobile) {
+        // Flip the joystick to the left from the pause menu and capture it.
+        const toggle = await game.button('joyside');
+        let tm = game.mark();
+        await press(page, vp, toggle.x, toggle.y);
+        await game.next(e => e.ev === 'joyside' && e.side === 'left', 'joyside', 5000, tm);
+        await sleep(300);
+        await page.screenshot({ path: join(SHOTS, `${label}-7-paused-joystick-left.png`) });
+        const resume = await game.button('Resume');
+        tm = game.mark();
+        await press(page, vp, resume.x, resume.y);
+        await game.next(e => e.ev === 'joy' && e.visible && e.side === 'left', 'left joystick', 5000, tm);
+        await steer(game, vp, 2500);
+        await page.screenshot({ path: join(SHOTS, `${label}-8-level-joystick-left.png`) });
+      }
       game.assertClean();
       await context.close();
       console.log(`shots ok: ${label}`);
@@ -162,7 +184,12 @@ async function screenshotMatrix(browser) {
 
 // ---------------------------------------------------------------- steering
 
-/** A pointer that can be held down and moved (CDP touch for mobile). */
+/**
+ * A pointer that aims the beam at a screen point. Mouse: move the cursor
+ * there. Touch: the beam is steered ONLY through the on-screen joystick — the
+ * touch always starts on the stick and the knob is pushed toward the target's
+ * direction as seen from the lighthouse.
+ */
 async function pointer(game, vp) {
   const page = game.page;
   if (!vp.mobile) {
@@ -175,9 +202,17 @@ async function pointer(game, vp) {
   let down = false;
   return {
     async move(x, y) {
-      const pts = [{ x, y, id: 1, radiusX: 8, radiusY: 8, force: 1 }];
-      await cdp.send('Input.dispatchTouchEvent', { type: down ? 'touchMove' : 'touchStart', touchPoints: pts });
-      down = true;
+      const b = game.boats;
+      const j = b?.joy;
+      if (!j || !j.visible) { await this.up(); return; }
+      const dx = x - b.lh[0], dy = y - b.lh[1];
+      const d = Math.hypot(dx, dy) || 1;
+      if (!down) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: j.cx, y: j.cy, id: 1, radiusX: 8, radiusY: 8, force: 1 }] });
+        down = true;
+      }
+      const kx = j.cx + (dx / d) * j.r * 0.8, ky = j.cy + (dy / d) * j.r * 0.8;
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: kx, y: ky, id: 1, radiusX: 8, radiusY: 8, force: 1 }] });
     },
     async up() {
       if (down) await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
@@ -197,7 +232,7 @@ function pickBoat(b, current) {
 }
 
 /** Steer the beam toward boats for `ms` (or until `until()` is true). */
-async function steer(game, vp, ms, until = () => false) {
+async function steer(game, vp, ms, until = () => false, hold = false) {
   const p = await pointer(game, vp);
   const t0 = Date.now();
   let current = null;
@@ -215,7 +250,8 @@ async function steer(game, vp, ms, until = () => false) {
     }
     await sleep(80);
   }
-  await p.up();
+  if (!hold) await p.up();
+  return p;
 }
 
 /** Point the beam somewhere with no boats (south of the lighthouse). */
@@ -429,6 +465,66 @@ async function dailyTest(browser) {
   console.log(`daily determinism ok: seed=${a.seed} hash=${a.hash}`);
 }
 
+
+// ------------------------------------------------------------------- focus
+
+/** Count pixels that differ clearly between two PNG buffers (decoded in the page). */
+async function pixelDiff(page, a, b) {
+  return page.evaluate(async ([a64, b64]) => {
+    const load = async (s) => createImageBitmap(await (await fetch('data:image/png;base64,' + s)).blob());
+    const [ia, ib] = await Promise.all([load(a64), load(b64)]);
+    const data = (img) => {
+      const c = new OffscreenCanvas(img.width, img.height);
+      const x = c.getContext('2d');
+      x.drawImage(img, 0, 0);
+      return x.getImageData(0, 0, img.width, img.height).data;
+    };
+    const da = data(ia), db = data(ib);
+    let n = 0;
+    for (let i = 0; i < da.length; i += 4) {
+      const d = Math.max(Math.abs(da[i] - db[i]), Math.abs(da[i + 1] - db[i + 1]), Math.abs(da[i + 2] - db[i + 2]));
+      if (d > 60) n++;
+    }
+    return { n, total: da.length / 4 };
+  }, [a.toString('base64'), b.toString('base64')]);
+}
+
+/**
+ * Press Tab until the hidden button `label` has focus, assert the game reports
+ * the matching focused control id, and that the control region visibly changes
+ * (focus ring) compared to the unfocused state. Saves both screenshots.
+ */
+async function checkFocusRing(game, label, wantId, shot) {
+  const page = game.page;
+  // Unfocused reference: focus the canvas.
+  await page.evaluate(() => document.getElementById('glcanvas').focus());
+  await game.waitFor(e => e.ev === 'focus' && e.id === null, 'focus cleared', 5000).catch(() => {});
+  let ev = null;
+  for (let i = 0; i < 12 && !ev; i++) {
+    const m = game.mark();
+    await page.keyboard.press('Tab');
+    const active = await page.evaluate(() => document.activeElement?.textContent?.trim() || '');
+    if (active === label) {
+      ev = await game.next(e => e.ev === 'focus' && e.id === wantId, `focus event for ${wantId}`, 5000, m);
+    }
+  }
+  if (!ev) throw new Error(`[${game.label}] could not Tab to hidden button "${label}"`);
+  await sleep(250);
+  const pad = 10;
+  const clip = { x: Math.max(0, ev.x - pad), y: Math.max(0, ev.y - pad), width: ev.w + pad * 2, height: ev.h + pad * 2 };
+  const focused = await page.screenshot({ clip });
+  await page.screenshot({ path: join(SHOTS, `focus-${shot}.png`) });
+  const m = game.mark();
+  await page.evaluate(() => document.getElementById('glcanvas').focus());
+  await game.next(e => e.ev === 'focus' && e.id === null, 'focus cleared on blur', 5000, m);
+  await sleep(250);
+  const plain = await page.screenshot({ clip });
+  await page.screenshot({ path: join(SHOTS, `focus-${shot}-none.png`) });
+  const diff = await pixelDiff(page, focused, plain);
+  if (diff.n < 150) throw new Error(`[${game.label}] focus ring on "${wantId}" not visible enough (${diff.n} px changed)`);
+  console.log(`  focus ring ok: ${label} -> ${wantId} (${diff.n}/${diff.total} px changed)`);
+}
+
 // -------------------------------------------------------------------- a11y
 
 async function getA11yState(page) {
@@ -475,8 +571,7 @@ async function activateA11yButton(page, label) {
 }
 
 async function assertAxeClean(page, label) {
-  // meta-viewport zoom lock is intentional for a touch game canvas.
-  const res = await new AxeBuilder({ page }).disableRules(['meta-viewport']).analyze();
+  const res = await new AxeBuilder({ page }).analyze();
   if (res.violations.length > 0) {
     const detail = res.violations.map(v => `${v.id} (${v.impact}): ${v.nodes.map(n => n.html).join(' | ')}`).join('\n  ');
     throw new Error(`[${label}] axe violations:\n  ${detail}`);
@@ -539,6 +634,13 @@ async function a11yTest(browser) {
     throw new Error(`unexpected title a11y labels: ${JSON.stringify(titleA11y.labels)}`);
   }
 
+  // Keyboard focus ring on the canvas controls matching the hidden buttons.
+  await sleep(500);
+  await checkFocusRing(game, 'Play', 'start', 'title-play');
+  await checkFocusRing(game, 'Sound: on', 'mute', 'title-sound');
+  await checkFocusRing(game, 'Joystick: right', 'joyside', 'title-joystick');
+  if (!titleA11y.labels.includes('Joystick: right')) throw new Error(`title a11y missing joystick toggle: ${JSON.stringify(titleA11y.labels)}`);
+
   // Activate hidden Play button on title -> opens map.
   let m = game.mark();
   await activateA11yButton(page, 'Play');
@@ -560,14 +662,18 @@ async function a11yTest(browser) {
     throw new Error(`level a11y unexpected: ${JSON.stringify(levelA11y.labels)}`);
   }
 
+  await checkFocusRing(game, 'Pause', 'pause', 'level-pause');
+
   // Activate hidden "Pause" button -> verify real pause in debug telemetry.
   m = game.mark();
   await activateA11yButton(page, 'Pause');
   await game.next(e => e.ev === 'pause' && e.paused === true, 'pause via a11y', 10000, m);
   const pauseA11y = await waitA11yScreen(page, 'pause');
-  for (const want of ['Resume', 'Retry', 'Map', 'Sound: on']) {
+  for (const want of ['Resume', 'Retry', 'Map', 'Sound: on', 'Joystick: right']) {
     if (!pauseA11y.labels.includes(want)) throw new Error(`pause a11y missing "${want}": ${JSON.stringify(pauseA11y.labels)}`);
   }
+  await checkFocusRing(game, 'Resume', 'Resume', 'pause-resume');
+  await checkFocusRing(game, 'Joystick: right', 'joyside', 'pause-joystick');
 
   // Toggle sound via hidden button and verify label updates.
   await activateA11yButton(page, 'Sound: on');
@@ -611,6 +717,158 @@ async function a11yTest(browser) {
   console.log('a11y flow ok: canvas + title/map/level/pause/result + live region');
 }
 
+
+// ---------------------------------------------------------------- joystick
+
+const angDiff = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+
+async function waitBeamStill(game, timeout = 8000) {
+  const t0 = Date.now();
+  let last = null;
+  while (Date.now() - t0 < timeout) {
+    const b = game.boats;
+    if (b && last && b !== last && angDiff(b.beam, last.beam) < 0.001) return b.beam;
+    last = b;
+    await sleep(300);
+  }
+  throw new Error(`[${game.label}] beam never settled`);
+}
+
+/** Win level 1 on a touch phone steering only with the joystick. */
+async function winWithJoystick(game, vp, side, m) {
+  const j = await game.next(e => e.ev === 'joy' && e.visible, 'joystick visible', 15000, m);
+  if (j.side !== side) throw new Error(`expected joystick ${side}, got ${JSON.stringify(j)}`);
+  if (side === 'right' ? j.cx < vp.width / 2 : j.cx > vp.width / 2) throw new Error(`joystick not on the ${side}: ${JSON.stringify(j)}`);
+  if (j.r < 56 || j.r > 64) throw new Error(`joystick radius ${j.r} outside 56–64`);
+  if (j.cy + j.r > vp.height - 16 + 0.5) throw new Error('joystick violates bottom margin');
+  let done = null;
+  game.next(e => e.ev === 'win' || e.ev === 'lose', 'result', 150000, m).then(e => { done = e; }).catch(() => {});
+  await steer(game, vp, 150000, () => done);
+  if (!done || done.ev !== 'win') throw new Error(`[${game.label}] expected joystick win (${side}), got ${JSON.stringify(done)}`);
+  console.log(`  joystick ${side}: won level 1 (${done.saved} saved, ${done.wrecks} wrecks)`);
+}
+
+async function joystickTest(browser) {
+  const vp = VIEWPORTS[0];
+  const { context, page, game } = await newGame(browser, vp, 'dark', 'joystick-412x915');
+  const cdp = await context.newCDPSession(page);
+  const touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(p => ({ radiusX: 8, radiusY: 8, force: 1, ...p })) });
+  await page.goto(`${BASE}/?debug=1&level=1`);
+  await game.waitFor(e => e.ev === 'state' && e.screen === 'title', 'title');
+  const titleA11y = await waitA11yScreen(page, 'title');
+  if (!titleA11y.labels.includes('Joystick: right')) throw new Error(`default should be right: ${JSON.stringify(titleA11y.labels)}`);
+  await sleep(300);
+  let m = game.mark();
+  await press(page, vp, vp.width / 2, vp.height * 0.45);
+  await game.next(e => e.ev === 'state' && e.screen === 'level' && e.level === 1, 'level 1', 30000, m);
+  const j = await game.next(e => e.ev === 'joy' && e.visible, 'joystick visible', 15000, m);
+
+  // A drag that starts in the middle of the screen must not move the beam.
+  await sleep(1500);
+  const before = await waitBeamStill(game);
+  const cx = vp.width / 2, cy = vp.height / 2;
+  await touch('touchStart', [{ x: cx, y: cy, id: 5 }]);
+  for (let i = 1; i <= 10; i++) {
+    await touch('touchMove', [{ x: cx + i * 15, y: cy - i * 25, id: 5 }]);
+    await sleep(80);
+  }
+  await touch('touchEnd', []);
+  await sleep(700);
+  const after = game.boats.beam;
+  if (angDiff(before, after) > 0.002) throw new Error(`centre drag moved the beam: ${before} -> ${after}`);
+  console.log(`  centre drag ignored (beam ${before.toFixed(3)} -> ${after.toFixed(3)})`);
+
+  // The joystick turns the beam toward the stick direction (absolute aim): push left.
+  await touch('touchStart', [{ x: j.cx, y: j.cy, id: 1 }]);
+  await touch('touchMove', [{ x: j.cx - j.r, y: j.cy, id: 1 }]);
+  await sleep(2500);
+  if (angDiff(game.boats.beam, Math.PI) > 0.15) throw new Error(`joystick left should aim the beam west, beam=${game.boats.beam}`);
+  // Second finger taps Pause while the thumb holds the stick.
+  const pauseBtn = await game.button('pause');
+  m = game.mark();
+  await touch('touchStart', [{ x: j.cx - j.r, y: j.cy, id: 1 }, { x: pauseBtn.x, y: pauseBtn.y, id: 2 }]);
+  await sleep(60);
+  // Lift only the second finger (CDP touchEnd lists the points that end).
+  await touch('touchEnd', [{ x: pauseBtn.x, y: pauseBtn.y, id: 2 }]);
+  await game.next(e => e.ev === 'pause' && e.paused, 'multi-touch pause', 5000, m);
+  await touch('touchEnd', []);
+  await sleep(300);
+  await page.screenshot({ path: join(SHOTS, 'joystick-412x915-pause-menu.png') });
+  const resume = await game.button('Resume');
+  m = game.mark();
+  await press(page, vp, resume.x, resume.y);
+  await game.next(e => e.ev === 'pause' && !e.paused, 'resume', 5000, m);
+  console.log('  multi-touch: pause tapped while holding the joystick');
+
+  await winWithJoystick(game, vp, 'right', 0);
+
+  // Switch to Left from the pause menu of level 2, then reload: it persists.
+  await sleep(1800);
+  const next = await game.button('Next', 8000);
+  m = game.mark();
+  await press(page, vp, next.x, next.y);
+  await game.next(e => e.ev === 'state' && e.screen === 'level' && e.level === 2, 'level 2', 30000, m);
+  await sleep(500);
+  const p2 = await game.button('pause');
+  m = game.mark();
+  await press(page, vp, p2.x, p2.y);
+  await game.next(e => e.ev === 'pause' && e.paused, 'pause level 2', 5000, m);
+  const toggle = await game.button('joyside');
+  m = game.mark();
+  await press(page, vp, toggle.x, toggle.y);
+  await game.next(e => e.ev === 'joyside' && e.side === 'left', 'joyside left', 5000, m);
+  const pauseA11y = await waitA11yScreen(page, 'pause');
+  if (!pauseA11y.labels.includes('Joystick: left')) throw new Error(`pause a11y label not updated: ${JSON.stringify(pauseA11y.labels)}`);
+  await sleep(200);
+  await page.screenshot({ path: join(SHOTS, 'joystick-412x915-pause-toggled-left.png') });
+  const stored = await page.evaluate(() => localStorage.getItem('pettu-lighthouse-joystick-side'));
+  if (stored !== 'left') throw new Error(`side not stored: ${stored}`);
+  const resume2 = await game.button('Resume');
+  m = game.mark();
+  await press(page, vp, resume2.x, resume2.y);
+  const jl = await game.next(e => e.ev === 'joy' && e.visible && e.side === 'left', 'joystick moved left', 5000, m);
+  if (jl.cx > vp.width / 2) throw new Error(`joystick did not move left: ${JSON.stringify(jl)}`);
+
+  m = game.mark();
+  await page.reload();
+  await game.next(e => e.ev === 'state' && e.screen === 'title', 'title after reload', 30000, m);
+  const t2 = await waitA11yScreen(page, 'title');
+  if (!t2.labels.includes('Joystick: left')) throw new Error(`side did not persist: ${JSON.stringify(t2.labels)}`);
+  await sleep(300);
+  m = game.mark();
+  await press(page, vp, vp.width / 2, vp.height * 0.45);
+  await game.next(e => e.ev === 'state' && e.screen === 'level' && e.level === 1, 'level 1 again', 30000, m);
+  await winWithJoystick(game, vp, 'left', m);
+  game.assertClean();
+  await context.close();
+
+  // Desktop: no joystick until touch input; mouse use hides it again.
+  const dvp = VIEWPORTS[4];
+  const ctx2 = await browser.newContext({ viewport: { width: dvp.width, height: dvp.height }, hasTouch: true, colorScheme: 'dark' });
+  const page2 = await ctx2.newPage();
+  const g2 = new Game(page2, 'joystick-desktop');
+  await page2.goto(`${BASE}/?debug=1&level=1`);
+  await g2.waitFor(e => e.ev === 'state' && e.screen === 'title', 'title');
+  await page2.mouse.move(300, 300);
+  await sleep(200);
+  m = g2.mark();
+  await page2.mouse.click(dvp.width / 2, dvp.height * 0.45);
+  await g2.next(e => e.ev === 'state' && e.screen === 'level', 'level', 30000, m);
+  await sleep(800);
+  if (g2.joy?.visible) throw new Error(`joystick should be hidden for mouse users: ${JSON.stringify(g2.joy)}`);
+  m = g2.mark();
+  await page2.touchscreen.tap(dvp.width / 2, dvp.height / 2);
+  await g2.next(e => e.ev === 'joy' && e.visible && e.touch, 'joystick after touch', 5000, m);
+  await sleep(500);
+  await page2.screenshot({ path: join(SHOTS, 'joystick-desktop-1440x900-after-touch.png') });
+  m = g2.mark();
+  await page2.mouse.move(500, 500, { steps: 3 });
+  await g2.next(e => e.ev === 'joy' && !e.visible && !e.touch, 'joystick hidden after mouse', 5000, m);
+  g2.assertClean();
+  await ctx2.close();
+  console.log('joystick ok: right + left wins, centre drag ignored, multi-touch pause, persistence, desktop show/hide');
+}
+
 // -------------------------------------------------------------------- main
 
 const browser = await launch();
@@ -621,6 +879,7 @@ try {
     await firstSession(browser, VIEWPORTS[0]);
     await firstSession(browser, VIEWPORTS[4]);
   }
+  if (MODE === 'all' || MODE === 'joystick') await joystickTest(browser);
   if (MODE === 'all' || MODE === 'daily') await dailyTest(browser);
   if (MODE === 'all' || MODE === 'shots') await screenshotMatrix(browser);
 } catch (e) {

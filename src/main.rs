@@ -2,16 +2,19 @@
 
 mod audio;
 mod daily;
+mod joystick;
 mod levels;
 mod platform;
 mod render;
 mod sim;
 mod ui;
 
+use macroquad::miniquad;
 use macroquad::prelude::*;
 
 use audio::{Audio, Sfx};
 use daily::DailyBest;
+use joystick::{Joystick, Side};
 use levels::{level, LEVEL_COUNT, LIGHTHOUSE};
 use render::{Effects, LightParams, Renderer, View};
 use sim::{Autopilot, BeamInput, BoatState, Outcome, SimEvent, World};
@@ -35,6 +38,10 @@ const ACT_RETRY: i32 = 7;
 const ACT_MAP: i32 = 8;
 const ACT_NEXT: i32 = 9;
 const ACT_SHARE: i32 = 10;
+const ACT_JOYSTICK: i32 = 11;
+
+/// Font size (CSS px) of the first-play "saved" / "wrecks" HUD labels.
+const HUD_LABEL: f32 = 18.0;
 
 fn campaign_is_new_best(won: bool, saved: usize, stars: u8, prev_stars: u8) -> bool {
     won && saved > 0 && stars > prev_stars
@@ -198,6 +205,38 @@ struct App {
     ui_sig: String,
     a11y_sig: String,
     a11y_announce: Option<String>,
+    /// (code, arg, canvas control id) for the current hidden buttons.
+    a11y_ids: Vec<(i32, i32, String)>,
+    focus_sig: String,
+    joy: Joystick,
+    /// Touch input seen last (joystick aiming); false after real mouse use.
+    touch_mode: bool,
+    input_sub: usize,
+    /// Touch id acting as the UI pointer (never the joystick touch).
+    ui_touch: Option<u64>,
+    touch_pos: Vec2,
+    joy_sig: String,
+}
+
+/// Collects raw touch events (in order) and notices real mouse use.
+#[derive(Default)]
+struct InputCollector {
+    touches: Vec<(miniquad::TouchPhase, u64, f32, f32)>,
+    mouse: bool,
+}
+
+impl miniquad::EventHandler for InputCollector {
+    fn update(&mut self) {}
+    fn draw(&mut self) {}
+    fn touch_event(&mut self, phase: miniquad::TouchPhase, id: u64, x: f32, y: f32) {
+        self.touches.push((phase, id, x, y));
+    }
+    fn mouse_motion_event(&mut self, _x: f32, _y: f32) {
+        self.mouse = true;
+    }
+    fn mouse_button_down_event(&mut self, _b: miniquad::MouseButton, _x: f32, _y: f32) {
+        self.mouse = true;
+    }
 }
 
 fn dlog(debug: bool, json: &str) {
@@ -264,6 +303,17 @@ impl App {
             ui_sig: String::new(),
             a11y_sig: String::new(),
             a11y_announce: None,
+            a11y_ids: Vec::new(),
+            focus_sig: String::new(),
+            joy: Joystick::new(Side::parse(&platform::store_get(joystick::SIDE_KEY).unwrap_or_default())),
+            touch_mode: platform::coarse_pointer(),
+            input_sub: {
+                simulate_mouse_with_touch(false);
+                macroquad::input::utils::register_input_subscriber()
+            },
+            ui_touch: None,
+            touch_pos: vec2(-1000.0, -1000.0),
+            joy_sig: String::new(),
         }
     }
 
@@ -358,6 +408,7 @@ impl App {
         self.play = Some(p);
         self.map_sel = n;
         self.pointer_aim = false;
+        self.joy.reset_aim();
         self.audio.play(Sfx::Click);
         self.a11y_announce = Some(msg);
         self.set_screen(Screen::Level);
@@ -378,6 +429,7 @@ impl App {
         let msg = format!("Daily Storm {}. {}", self.daily_date, p.world.level.intro);
         self.play = Some(p);
         self.pointer_aim = false;
+        self.joy.reset_aim();
         self.audio.play(Sfx::Click);
         self.a11y_announce = Some(msg);
         self.set_screen(Screen::Level);
@@ -402,10 +454,23 @@ impl App {
         self.audio.play(Sfx::Click);
     }
 
+    fn joy_label(&self) -> String {
+        format!("Joystick: {}", self.joy.side.name())
+    }
+
+    fn toggle_joy_side(&mut self) {
+        self.joy.side = self.joy.side.flip();
+        platform::store_set(joystick::SIDE_KEY, self.joy.side.name());
+        self.audio.play(Sfx::Click);
+        self.a11y_announce = Some(format!("Joystick on the {}.", self.joy.side.name()));
+        dlog(self.debug, &format!(r#"{{"ev":"joyside","side":"{}"}}"#, self.joy.side.name()));
+    }
+
     fn apply_a11y_actions(&mut self) {
         for (code, arg) in platform::take_actions() {
             match code {
                 ACT_MUTE => self.toggle_mute(),
+                ACT_JOYSTICK => self.toggle_joy_side(),
                 ACT_START if self.screen == Screen::Title => {
                     self.audio.start();
                     if self.jump_daily {
@@ -486,70 +551,69 @@ impl App {
 
     fn sync_a11y(&mut self) {
         let snd = if self.audio.muted { "Sound: off" } else { "Sound: on" };
-        let (screen_name, buttons): (&str, Vec<(String, i32, i32)>) = match self.screen {
+        let joy = self.joy_label();
+        let b = |label: &str, code: i32, arg: i32, id: &str| (label.to_string(), code, arg, id.to_string());
+        let (screen_name, buttons): (&str, Vec<(String, i32, i32, String)>) = match self.screen {
             Screen::Title => (
                 "title",
                 vec![
-                    ("Play".to_string(), ACT_START, 0),
-                    (self.daily_button_label(), ACT_DAILY, 0),
-                    (snd.to_string(), ACT_MUTE, 0),
+                    b("Play", ACT_START, 0, "start"),
+                    b(&self.daily_button_label(), ACT_DAILY, 0, "daily"),
+                    b(snd, ACT_MUTE, 0, "mute"),
+                    b(&joy, ACT_JOYSTICK, 0, "joyside"),
                 ],
             ),
             Screen::Map => {
-                let mut btns = vec![("Play".to_string(), ACT_PLAY, 0)];
+                let mut btns = vec![b("Play", ACT_PLAY, 0, "Play")];
                 let unlocked = self.progress.unlocked();
                 for num in 1..=unlocked {
-                    btns.push((format!("Play level {num}"), ACT_PLAY, num as i32));
+                    btns.push(b(&format!("Play level {num}"), ACT_PLAY, num as i32, &format!("node{num}")));
                 }
-                btns.push((self.daily_button_label(), ACT_DAILY, 0));
-                btns.push((snd.to_string(), ACT_MUTE, 0));
+                btns.push(b(&self.daily_button_label(), ACT_DAILY, 0, "daily"));
+                btns.push(b(snd, ACT_MUTE, 0, "mute"));
                 ("map", btns)
             }
             Screen::Level => match self.play.as_ref() {
                 Some(p) if p.paused => (
                     "pause",
                     vec![
-                        ("Resume".to_string(), ACT_RESUME, 0),
-                        ("Retry".to_string(), ACT_RETRY, 0),
-                        ("Map".to_string(), ACT_MAP, 0),
-                        (snd.to_string(), ACT_MUTE, 0),
+                        b("Resume", ACT_RESUME, 0, "Resume"),
+                        b("Retry", ACT_RETRY, 0, "Retry"),
+                        b("Map", ACT_MAP, 0, "Map"),
+                        b(snd, ACT_MUTE, 0, "sound"),
+                        b(&joy, ACT_JOYSTICK, 0, "joyside"),
                     ],
                 ),
                 Some(p) if p.world.outcome != Outcome::Playing && p.end_t > 1.4 => {
                     let mut btns = Vec::new();
                     match p.mode {
                         PlayMode::Daily { .. } => {
-                            btns.push(("Share".to_string(), ACT_SHARE, 0));
-                            btns.push(("Retry".to_string(), ACT_RETRY, 0));
-                            btns.push(("Map".to_string(), ACT_MAP, 0));
+                            btns.push(b("Share", ACT_SHARE, 0, "Share"));
+                            btns.push(b("Retry", ACT_RETRY, 0, "Retry"));
+                            btns.push(b("Map", ACT_MAP, 0, "Map"));
                         }
                         PlayMode::Campaign(level_no) => {
-                            btns.push(("Retry".to_string(), ACT_RETRY, 0));
-                            btns.push(("Map".to_string(), ACT_MAP, 0));
+                            btns.push(b("Retry", ACT_RETRY, 0, "Retry"));
+                            btns.push(b("Map", ACT_MAP, 0, "Map"));
                             if p.world.outcome == Outcome::Won && level_no < LEVEL_COUNT {
-                                btns.push(("Next".to_string(), ACT_NEXT, 0));
+                                btns.push(b("Next", ACT_NEXT, 0, "Next"));
                             }
                         }
                     }
-                    btns.push((snd.to_string(), ACT_MUTE, 0));
+                    btns.push(b(snd, ACT_MUTE, 0, "mute"));
                     ("result", btns)
                 }
-                _ => (
-                    "level",
-                    vec![
-                        ("Pause".to_string(), ACT_PAUSE, 0),
-                        (snd.to_string(), ACT_MUTE, 0),
-                    ],
-                ),
+                _ => ("level", vec![b("Pause", ACT_PAUSE, 0, "pause"), b(snd, ACT_MUTE, 0, "mute")]),
             },
         };
 
         let btns_json: Vec<String> = buttons
             .iter()
-            .map(|(label, code, arg)| {
-                format!(r#"{{"label":"{}","code":{code},"arg":{arg}}}"#, json_escape(label))
+            .map(|(label, code, arg, id)| {
+                format!(r#"{{"label":"{}","code":{code},"arg":{arg},"id":"{id}"}}"#, json_escape(label))
             })
             .collect();
+        self.a11y_ids = buttons.into_iter().map(|(_, c, a, id)| (c, a, id)).collect();
         let sig = format!(r#""screen":"{screen_name}","buttons":[{}]"#, btns_json.join(","));
         let announce = self.a11y_announce.take();
         if sig != self.a11y_sig || announce.is_some() {
@@ -559,6 +623,30 @@ impl App {
                 None => String::new(),
             };
             platform::sync(&format!("{{{sig}{extra}}}"));
+        }
+    }
+
+    /// Draw a keyboard focus ring on the canvas control matching the focused
+    /// hidden accessibility button, and report it in debug telemetry.
+    fn draw_focus(&mut self) {
+        let focus = platform::focused().and_then(|(c, a)| {
+            let id = self.a11y_ids.iter().find(|(ic, ia, _)| *ic == c && *ia == a).map(|(_, _, id)| id.clone())?;
+            let r = self.ui.buttons.iter().rev().find(|(bid, _)| *bid == id).map(|(_, r)| *r)?;
+            Some((id, r, c, a))
+        });
+        if let Some((_, r, _, _)) = &focus {
+            ui::focus_ring(*r);
+        }
+        let sig = match &focus {
+            Some((id, r, c, a)) => format!(
+                r#"{{"ev":"focus","id":"{id}","code":{c},"arg":{a},"x":{:.0},"y":{:.0},"w":{:.0},"h":{:.0}}}"#,
+                r.x, r.y, r.w, r.h
+            ),
+            None => r#"{"ev":"focus","id":null}"#.to_string(),
+        };
+        if sig != self.focus_sig {
+            dlog(self.debug, &sig);
+            self.focus_sig = sig;
         }
     }
 
@@ -576,25 +664,13 @@ impl App {
         self.ui.k = (sw.min(sh) / 400.0).clamp(1.0, 1.35);
         self.ui.warm_fonts();
 
-        // Pointer (touch is delivered as a simulated mouse by macroquad).
-        let (mx, my) = mouse_position();
-        let pressed = is_mouse_button_pressed(MouseButton::Left);
-        let released = is_mouse_button_released(MouseButton::Left);
-        if pressed {
-            self.press_at = Some(vec2(mx, my));
-        }
-        self.ui.p = Pointer {
-            pos: vec2(mx, my),
-            down: is_mouse_button_down(MouseButton::Left),
-            pressed,
-            released,
-            press_at: self.press_at,
-            consumed: false,
-        };
-
+        self.read_pointer(dpi);
         self.ui.buttons.clear();
         self.apply_a11y_actions();
         clear_background(Color::new(0.016, 0.03, 0.068, 1.0));
+        if self.screen != Screen::Level {
+            self.joy.hide();
+        }
         match self.screen {
             Screen::Title => self.title(dt, sw, sh),
             Screen::Map => self.map(dt, sw, sh),
@@ -603,19 +679,117 @@ impl App {
         let rain = self.play.as_ref().filter(|_| self.screen == Screen::Level).map(|p| p.world.level.rain).unwrap_or(0.5);
         self.audio.update(rain);
 
-        if released {
+        self.draw_focus();
+        if self.ui.p.released {
             self.press_at = None;
         }
         if self.debug {
             self.log_buttons();
+            self.log_joystick();
         }
-        self.last_mouse = vec2(mx, my);
+        self.last_mouse = if self.touch_mode { vec2(-1.0, -1.0) } else { self.ui.p.pos };
         if !self.ready_sent {
             self.ready_sent = true;
             platform::ready();
             self.set_screen(Screen::Title);
         }
         self.sync_a11y();
+    }
+
+    /// Build this frame's UI pointer. Touches are read directly (macroquad's
+    /// touch-to-mouse simulation is off): a touch that starts on the joystick
+    /// belongs to it; the first other touch acts as the UI pointer, so a
+    /// second finger can tap HUD buttons while the thumb is on the stick.
+    fn read_pointer(&mut self, dpi: f32) {
+        let mut col = InputCollector::default();
+        macroquad::input::utils::repeat_all_miniquad_input(&mut col, self.input_sub);
+        if !col.touches.is_empty() {
+            self.touch_mode = true;
+        } else if col.mouse && self.ui_touch.is_none() && !self.joy.active() {
+            self.touch_mode = false;
+        }
+
+        if !self.touch_mode {
+            self.ui_touch = None;
+            let (mx, my) = mouse_position();
+            let pressed = is_mouse_button_pressed(MouseButton::Left);
+            let released = is_mouse_button_released(MouseButton::Left);
+            if pressed {
+                self.press_at = Some(vec2(mx, my));
+            }
+            self.ui.p = Pointer {
+                pos: vec2(mx, my),
+                down: is_mouse_button_down(MouseButton::Left),
+                pressed,
+                released,
+                press_at: self.press_at,
+                consumed: false,
+            };
+            return;
+        }
+
+        use miniquad::TouchPhase as Ph;
+        let mut pressed = false;
+        let mut released = false;
+        let mut pos = if self.ui_touch.is_some() { self.touch_pos } else { vec2(-1000.0, -1000.0) };
+        for (phase, id, x, y) in col.touches {
+            let p = vec2(x, y) / dpi;
+            match phase {
+                Ph::Started => {
+                    if self.joy.touch_start(id, p) {
+                        continue;
+                    }
+                    if self.ui_touch.is_none() {
+                        self.ui_touch = Some(id);
+                        self.press_at = Some(p);
+                        pressed = true;
+                        pos = p;
+                    }
+                }
+                Ph::Moved => {
+                    if !self.joy.touch_move(id, p) && self.ui_touch == Some(id) {
+                        pos = p;
+                    }
+                }
+                Ph::Ended | Ph::Cancelled => {
+                    if !self.joy.touch_end(id, p) && self.ui_touch == Some(id) {
+                        self.ui_touch = None;
+                        released = true;
+                        pos = p;
+                        if phase == Ph::Cancelled {
+                            self.press_at = None;
+                        }
+                    }
+                }
+            }
+        }
+        self.touch_pos = pos;
+        self.ui.p = Pointer {
+            pos,
+            down: self.ui_touch.is_some(),
+            pressed,
+            released,
+            press_at: self.press_at,
+            consumed: false,
+        };
+    }
+
+    /// Debug: log the joystick layout whenever it changes.
+    fn log_joystick(&mut self) {
+        let j = &self.joy;
+        let sig = format!(
+            r#"{{"ev":"joy","side":"{}","visible":{},"touch":{},"cx":{:.1},"cy":{:.1},"r":{:.1}}}"#,
+            j.side.name(),
+            j.visible,
+            self.touch_mode,
+            j.centre.x,
+            j.centre.y,
+            j.radius
+        );
+        if sig != self.joy_sig {
+            dlog(true, &sig);
+            self.joy_sig = sig;
+        }
     }
 
     // ------------------------------------------------------------- title
@@ -642,6 +816,8 @@ impl App {
         // Title card.
         let daily_label = self.daily_button_label();
         let daily_best = self.daily_best.clone();
+        let joy_label = self.joy_label();
+        let muted = self.audio.muted;
         let u = &mut self.ui;
         let title = "PETTU LIGHTHOUSE";
         let base = u.text_size(title, 10.0).x / 10.0;
@@ -662,6 +838,9 @@ impl App {
             "Tap to start"
         };
         let prompt_y = if sh < 450.0 { sh * 0.58 } else { sh * 0.63 };
+        // "Play" focus target for the hidden accessibility button.
+        let pw = u.text_size(prompt, 24.0 * k).x + 24.0;
+        u.buttons.push(("start".to_string(), Rect::new(sw / 2.0 - pw / 2.0, prompt_y - 18.0 * k, pw, 36.0 * k)));
         u.text_shadow(prompt, sw / 2.0, prompt_y, 24.0 * k, Color::new(1.0, 1.0, 1.0, blink), Align::Center);
         u.text_shadow(
             "Light the boats home. Don't let them drift onto the rocks.",
@@ -674,19 +853,43 @@ impl App {
         let daily_h = (44.0 * k).round();
         let daily_w = (sw - 32.0).min(340.0 * k);
         let daily_y = (prompt_y + 52.0 * k).min(sh - daily_h - 32.0);
-        let daily_r = Rect::new((sw - daily_w) / 2.0, daily_y, daily_w, daily_h);
+        let mut daily_r = Rect::new((sw - daily_w) / 2.0, daily_y, daily_w, daily_h);
+        // Joystick side toggle: under the Daily button, beside it on short
+        // screens, or in the top-left corner as a last resort.
+        let joy_w = (u.text_size(&joy_label, (daily_h * 0.42).min(22.0 * k)).x + 36.0).max(170.0);
+        let gap = 10.0 * k;
+        let joy_r = if daily_r.bottom() + gap + daily_h <= sh - 30.0 {
+            Rect::new((sw - joy_w) / 2.0, daily_r.bottom() + gap, joy_w, daily_h)
+        } else if daily_w + gap + joy_w <= sw - 32.0 {
+            let x0 = (sw - daily_w - gap - joy_w) / 2.0;
+            daily_r.x = x0;
+            Rect::new(x0 + daily_w + gap, daily_y, joy_w, daily_h)
+        } else {
+            Rect::new(6.0, 6.0, joy_w, 44.0 * k)
+        };
         let daily_clicked = Self::daily_button(u, daily_r, &daily_label, daily_best.as_ref());
+        let joy_clicked = u.button("joyside", joy_r, &joy_label);
+        let b = 44.0 * k;
+        let mute_r = Rect::new(sw - b - 6.0, 6.0, b, b);
+        let mute_clicked = u.button_frame("mute", mute_r);
+        ui::icon_speaker(mute_r, INK, muted);
 
         let badge = format!("v{VERSION} · {GIT_SHA}");
         u.text(&badge, 10.0, sh - 14.0, 13.0, Color::new(0.75, 0.8, 0.9, 0.8), Align::Left);
         u.text("Newborg Game Labs", sw - 10.0, sh - 14.0, 13.0, Color::new(0.75, 0.8, 0.9, 0.8), Align::Right);
 
-        let pressed_daily = self.press_at.is_some_and(|p| daily_r.contains(p));
-        let go = (self.ui.p.released && self.press_at.is_some() && !pressed_daily && !self.ui.p.consumed)
+        let pressed_btn = self.press_at.is_some_and(|p| daily_r.contains(p) || joy_r.contains(p) || mute_r.contains(p));
+        let go = (self.ui.p.released && self.press_at.is_some() && !pressed_btn && !self.ui.p.consumed)
             || is_key_pressed(KeyCode::Enter)
             || is_key_pressed(KeyCode::Space)
             || is_key_pressed(KeyCode::KpEnter);
-        if daily_clicked {
+        if joy_clicked {
+            self.audio.start();
+            self.toggle_joy_side();
+        } else if mute_clicked {
+            self.audio.start();
+            self.toggle_mute();
+        } else if daily_clicked {
             self.audio.start();
             self.jump_daily = false;
             self.start_daily();
@@ -829,9 +1032,10 @@ impl App {
             return;
         };
         let k = self.ui.k;
-        let hud = self.hud_h();
         // Short landscape screens get a HUD column instead of a top bar.
         let side = sw > sh * 1.45 && sh < 640.0;
+        // First play: room for readable "saved" / "wrecks" labels.
+        let hud = self.hud_h() + if p.first_play { if side { 22.0 } else { 18.0 } } else { 0.0 };
         let field = if side { Rect::new(hud, 0.0, sw - hud, sh) } else { Rect::new(0.0, hud, sw, sh - hud) };
         let avail = Rect::new(field.x + 2.0, field.y + 2.0, field.w - 4.0, field.h - 4.0);
         let view = View::fit(vec2(sw, sh), self.ui.dpi, avail, FOCUS);
@@ -839,11 +1043,12 @@ impl App {
         let playing = p.world.outcome == Outcome::Playing;
 
         // ---- input → beam
+        // Touch aims only through the joystick; mouse aims as before.
         let mpos = self.ui.p.pos;
         let in_field = field.contains(mpos);
         let mouse_moved = (mpos - self.last_mouse).length() > 0.5;
         let dragging = self.ui.p.down && self.press_at.is_some_and(|s| field.contains(s));
-        if !p.paused && in_field && (dragging || (mouse_moved && self.last_mouse.x >= 0.0)) {
+        if !self.touch_mode && !p.paused && in_field && (dragging || (mouse_moved && self.last_mouse.x >= 0.0)) {
             self.pointer_aim = true;
         }
         let mut input = BeamInput::None;
@@ -851,9 +1056,14 @@ impl App {
         let right = is_key_down(KeyCode::D) || is_key_down(KeyCode::Right);
         if left || right {
             self.pointer_aim = false;
+            self.joy.reset_aim();
             let dir = right as i32 - left as i32;
             if dir != 0 {
                 input = BeamInput::Turn(dir as f32);
+            }
+        } else if self.touch_mode {
+            if let Some(a) = self.joy.target {
+                input = BeamInput::Target(a);
             }
         } else if self.pointer_aim {
             let w = view.to_world(mpos);
@@ -1001,9 +1211,10 @@ impl App {
                 dlog(
                     true,
                     &format!(
-                        r#"{{"ev":"boats","t":{:.2},"beam":{:.3},"lh":[{:.1},{:.1}],"saved":{},"wrecks":{},"paused":{},"list":[{}]}}"#,
+                        r#"{{"ev":"boats","t":{:.2},"beam":{:.3},"joy":{},"lh":[{:.1},{:.1}],"saved":{},"wrecks":{},"paused":{},"list":[{}]}}"#,
                         p.world.time,
                         p.world.beam.angle,
+                        self.joy.json(),
                         lh.x,
                         lh.y,
                         p.world.saved,
@@ -1045,17 +1256,43 @@ impl App {
             let is = (15.0 * k).min(field.w * 0.9 / (u.text_size(l.intro, 10.0).x / 10.0));
             u.text_shadow(l.intro, fcx, cy + ts * 1.15, is, Color::new(0.95, 0.93, 0.86, a), Align::Center);
         }
+        // Joystick: bottom corner of the play field, only for touch and only while playing.
+        self.joy.layout(field, k);
+        if self.touch_mode && playing && !p.paused {
+            self.joy.visible = true;
+        } else {
+            self.joy.hide();
+        }
         if matches!(p.mode, PlayMode::Campaign(1)) && playing && !p.paused && (p.beam_travel < 2.5 || p.hint_t < 7.0) && p.intro_t > 0.6 {
             let a = 0.65 + 0.35 * (self.time * 3.0).sin();
-            let y = (sh - 40.0 * k).max(view.to_screen(vec2(0.0, 176.0)).y.min(sh - 40.0 * k));
-            let msg = "Drag to aim the light";
-            let hw = (150.0 * k).min(field.w / 2.0 - 4.0);
-            draw_rectangle(fcx - hw, y - 18.0 * k, hw * 2.0, 36.0 * k, Color::new(0.0, 0.02, 0.06, 0.6));
-            u.text_shadow(msg, fcx, y, 18.0 * k, Color::new(1.0, 0.9, 0.6, a), Align::Center);
+            let msg = if self.touch_mode { "Use the joystick to aim the light" } else { "Drag to aim the light" };
             let sub = "Boats only follow the channel while lit";
-            let s2 = (13.0 * k).min(field.w * 0.9 / (u.text_size(sub, 10.0).x / 10.0));
+            // Horizontal span and baseline that keep clear of the joystick.
+            let mut lo = field.x + 8.0;
+            let mut hi = field.right() - 8.0;
+            let mut y = sh - 40.0 * k;
+            let ms = (18.0 * k).min((field.w - 32.0) / (u.text_size(msg, 10.0).x / 10.0));
+            let box_w = u.text_size(msg, ms).x + 28.0;
+            if self.joy.visible {
+                let jr = self.joy.rect();
+                let (slo, shi) = match self.joy.side {
+                    Side::Right => (lo, jr.x - 10.0),
+                    Side::Left => (jr.right() + 10.0, hi),
+                };
+                if shi - slo >= box_w {
+                    lo = slo;
+                    hi = shi;
+                } else {
+                    y = jr.y - 12.0 - 18.0 * k;
+                }
+            }
+            let cx = (lo + hi) / 2.0;
+            let hw = (box_w / 2.0).min((hi - lo) / 2.0);
+            draw_rectangle(cx - hw, y - 18.0 * k, hw * 2.0, 36.0 * k, Color::new(0.0, 0.02, 0.06, 0.6));
+            u.text_shadow(msg, cx, y, ms, Color::new(1.0, 0.9, 0.6, a), Align::Center);
+            let s2 = (13.0 * k).min((hi - lo) * 0.95 / (u.text_size(sub, 10.0).x / 10.0));
             if p.hint_t > 3.0 {
-                u.text_shadow(sub, fcx, y - 30.0 * k, s2, INK, Align::Center);
+                u.text_shadow(sub, cx, y - 30.0 * k, s2, INK, Align::Center);
             }
         }
 
@@ -1063,8 +1300,9 @@ impl App {
         let b = 44.0 * k;
         let bar = Color::new(0.01, 0.025, 0.06, 0.78);
         let edge = Color::new(0.95, 0.78, 0.40, 0.35);
-        let pause_r = Rect::new(6.0, 6.0, b, b);
-        let mute_r = if side { Rect::new(6.0, sh - b - 6.0, b, b) } else { Rect::new(sw - b - 6.0, 6.0, b, b) };
+        let bx0 = if side { ((hud - b) / 2.0).round() } else { 6.0 };
+        let pause_r = Rect::new(bx0, 6.0, b, b);
+        let mute_r = if side { Rect::new(bx0, sh - b - 6.0, b, b) } else { Rect::new(sw - b - 6.0, 6.0, b, b) };
         if side {
             draw_rectangle(0.0, 0.0, hud, sh, bar);
             draw_rectangle(hud - 1.0, 0.0, 1.0, sh, edge);
@@ -1095,13 +1333,13 @@ impl App {
             let lbl_max_w = (hud - 8.0).max(20.0);
             let lbl_sz = |s: &str| -> f32 {
                 let aspect = (u.text_size(s, 10.0).x / 10.0).max(0.5);
-                (10.5 * k).min(lbl_max_w / aspect).min(cell * 0.16)
+                HUD_LABEL.min(lbl_max_w / aspect).min(cell * 0.24)
             };
             let c0 = top + cell * 0.5;
             if first_play {
                 ui::icon_boat(cx, c0 - ts * 1.0, ts * 1.25, saved_col);
                 u.text(&saved_txt, cx, c0 + ts * 0.15, ts * 0.92, saved_col, Align::Center);
-                u.text("saved", cx, c0 + ts * 1.15, lbl_sz("saved"), INK_DIM, Align::Center);
+                u.text("saved", cx, c0 + ts * 1.35, lbl_sz("saved"), INK_DIM, Align::Center);
             } else {
                 ui::icon_boat(cx, c0 - ts * 0.7, ts * 1.3, saved_col);
                 u.text(&saved_txt, cx, c0 + ts * 0.6, ts, saved_col, Align::Center);
@@ -1110,7 +1348,7 @@ impl App {
             if first_play {
                 ui::icon_wreck(cx, c1 - ts * 1.0, ts * 0.95, RED);
                 u.text(&wreck_txt, cx, c1 + ts * 0.15, ts * 0.92, wcol, Align::Center);
-                u.text("wrecks", cx, c1 + ts * 1.15, lbl_sz("wrecks"), INK_DIM, Align::Center);
+                u.text("wrecks", cx, c1 + ts * 1.35, lbl_sz("wrecks"), INK_DIM, Align::Center);
             } else {
                 ui::icon_wreck(cx, c1 - ts * 0.7, ts, RED);
                 u.text(&wreck_txt, cx, c1 + ts * 0.6, ts, wcol, Align::Center);
@@ -1129,13 +1367,13 @@ impl App {
             let x1 = start + slot * 1.5;
             let x2 = start + slot * 2.5;
             if first_play {
-                let top_y = hud * 0.34;
-                let bot_y = hud * 0.76;
-                let num_s = (ts * 0.90).min(hud * 0.32);
+                let top_y = 6.0 + b * 0.42;
+                let bot_y = hud - 6.0 - HUD_LABEL * 0.55;
+                let num_s = (ts * 0.95).min(hud * 0.30);
                 let lbl_max_w = (slot - 8.0).max(24.0);
                 let lbl_sz = |s: &str| -> f32 {
                     let aspect = (u.text_size(s, 10.0).x / 10.0).max(0.5);
-                    (11.0 * k).min(lbl_max_w / aspect)
+                    HUD_LABEL.min(lbl_max_w / aspect)
                 };
                 ui::icon_boat(x0 - slot * 0.24, top_y, num_s * 1.15, saved_col);
                 u.text(&saved_txt, x0 - slot * 0.04, top_y, num_s, saved_col, Align::Left);
@@ -1155,6 +1393,11 @@ impl App {
                 ui::icon_wind(x2 - slot * 0.20, cy, ts * 1.35, wind, strength, wind_col);
                 u.text(wl, x2, cy, ts * 0.8, INK_DIM, Align::Left);
             }
+        }
+
+        if self.joy.visible {
+            self.joy.draw(p.world.beam.angle);
+            u.buttons.push(("joystick".to_string(), self.joy.rect()));
         }
 
         // ---- pause / result overlays
@@ -1179,29 +1422,34 @@ impl App {
             let pw = (field.w - 32.0).min(300.0 * k);
             let bh = 50.0 * k;
             let gap = 10.0 * k;
-            let (bh, gap) = if 60.0 * k + 4.0 * (bh + gap) + gap > field.h - 12.0 { (44.0, 6.0) } else { (bh, gap) };
-            let ph = 60.0 * k + 4.0 * (bh + gap) + gap;
+            let (bh, gap) = if 60.0 * k + 5.0 * (bh + gap) + gap > field.h - 12.0 { (44.0, 6.0) } else { (bh, gap) };
+            let ph = 60.0 * k + 5.0 * (bh + gap) + gap;
             let r = Rect::new(fcx - pw / 2.0, field.y + (field.h - ph) / 2.0, pw, ph);
             u.panel(r);
             u.text_shadow("Paused", r.x + pw / 2.0, r.y + 32.0 * k, 24.0 * k, GOLD, Align::Center);
             let bx = r.x + 16.0 * k;
             let bw = pw - 32.0 * k;
             let mut y = r.y + 60.0 * k;
-            if u.button(Rect::new(bx, y, bw, bh), "Resume") {
+            if u.button("Resume", Rect::new(bx, y, bw, bh), "Resume") {
                 action = Some("resume");
             }
             y += bh + gap;
-            if u.button(Rect::new(bx, y, bw, bh), "Retry") {
+            if u.button("Retry", Rect::new(bx, y, bw, bh), "Retry") {
                 action = Some("retry");
             }
             y += bh + gap;
-            if u.button(Rect::new(bx, y, bw, bh), "Map") {
+            if u.button("Map", Rect::new(bx, y, bw, bh), "Map") {
                 action = Some("map");
             }
             y += bh + gap;
             let snd = if self.audio.muted { "Sound: off" } else { "Sound: on" };
-            if u.button(Rect::new(bx, y, bw, bh), snd) {
+            if u.button("sound", Rect::new(bx, y, bw, bh), snd) {
                 action = Some("mute");
+            }
+            y += bh + gap;
+            let joy = format!("Joystick: {}", self.joy.side.name());
+            if u.button("joyside", Rect::new(bx, y, bw, bh), &joy) {
+                action = Some("joyside");
             }
             if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
                 action = Some("resume");
@@ -1260,11 +1508,11 @@ impl App {
                         action = Some("share");
                     }
                     bx += bw + gap;
-                    if u.button(Rect::new(bx, by, bw, bh), "Retry") {
+                    if u.button("Retry", Rect::new(bx, by, bw, bh), "Retry") {
                         action = Some("retry");
                     }
                     bx += bw + gap;
-                    if u.button(Rect::new(bx, by, bw, bh), "Map") {
+                    if u.button("Map", Rect::new(bx, by, bw, bh), "Map") {
                         action = Some("map");
                     }
                     if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
@@ -1305,11 +1553,11 @@ impl App {
                     let bw = (pw - 32.0 * k - gap * (n - 1.0)) / n;
                     let by = r.bottom() - bh - 16.0 * k;
                     let mut bx = r.x + 16.0 * k;
-                    if u.button(Rect::new(bx, by, bw, bh), "Retry") {
+                    if u.button("Retry", Rect::new(bx, by, bw, bh), "Retry") {
                         action = Some("retry");
                     }
                     bx += bw + gap;
-                    if u.button(Rect::new(bx, by, bw, bh), "Map") {
+                    if u.button("Map", Rect::new(bx, by, bw, bh), "Map") {
                         action = Some("map");
                     }
                     bx += bw + gap;
@@ -1352,6 +1600,7 @@ impl App {
                 self.set_screen(Screen::Map);
             }
             Some("mute") => self.toggle_mute(),
+            Some("joyside") => self.toggle_joy_side(),
             _ => {}
         }
     }

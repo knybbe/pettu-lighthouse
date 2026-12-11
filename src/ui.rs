@@ -138,8 +138,8 @@ impl Ui {
         self.p.released && hot && pressed_inside
     }
 
-    pub fn button(&mut self, r: Rect, label: &str) -> bool {
-        let clicked = self.button_frame(label, r);
+    pub fn button(&mut self, id: &str, r: Rect, label: &str) -> bool {
+        let clicked = self.button_frame(id, r);
         let size = (r.h * 0.42).min(22.0 * self.k);
         self.text(label, r.x + r.w / 2.0, r.y + r.h / 2.0, size, INK, Align::Center);
         clicked
@@ -192,6 +192,15 @@ impl Ui {
         self.text(label, rx + w / 2.0, cy, size, ACCENT, Align::Center);
         Rect::new(rx, ry, w, h)
     }
+}
+
+/// Keyboard focus ring: a slight light fill plus a 3 px bright outline with a
+/// dark halo, so it reads on dark buttons, sky-blue buttons and bright sea.
+pub fn focus_ring(r: Rect) {
+    draw_rectangle(r.x, r.y, r.w, r.h, Color::new(1.0, 1.0, 1.0, 0.16));
+    let o = 3.0;
+    draw_rectangle_lines(r.x - o - 2.0, r.y - o - 2.0, r.w + (o + 2.0) * 2.0, r.h + (o + 2.0) * 2.0, 2.0, Color::new(0.0, 0.02, 0.06, 0.95));
+    draw_rectangle_lines(r.x - o, r.y - o, r.w + o * 2.0, r.h + o * 2.0, 3.0, Color::new(1.0, 0.98, 0.9, 1.0));
 }
 
 pub fn icon_pause(r: Rect, c: Color) {
