@@ -52,10 +52,11 @@ html,body{margin:0;height:100%;background:#050a16;color:hsl(var(--foreground));o
   padding:calc(16px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(36px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
   box-sizing:border-box}
 #load.done{opacity:0;pointer-events:none}
-.card{display:flex;flex-direction:column;align-items:center;gap:clamp(10px,2.5vh,18px);
-  width:min(380px,100%);padding:clamp(18px,4vh,30px) clamp(18px,5vw,28px);box-sizing:border-box;
+.card{display:flex;flex-direction:column;align-items:center;gap:clamp(12px,2.5vh,18px);
+  width:min(420px,100%);padding:clamp(18px,4vh,30px) clamp(18px,5vw,28px);box-sizing:border-box;
   background:hsl(var(--card));border:1px solid hsl(var(--border));border-radius:20px;
   box-shadow:0 12px 32px hsl(var(--foreground) / 0.08)}
+.card-body{display:flex;flex-direction:column;align-items:center;gap:10px}
 .title-row{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px 10px}
 h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015em;line-height:1.15;color:hsl(var(--foreground))}
 .pill{display:inline-flex;align-items:center;padding:3px 10px;border-radius:9999px;
@@ -68,7 +69,7 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
 .tower{position:absolute;left:62px;top:40px;width:16px;height:64px;background:linear-gradient(#eee 0 30%,#c33 30% 45%,#eee 45% 70%,#c33 70% 85%,#eee 85%)}
 .lamp{position:absolute;left:60px;top:28px;width:20px;height:12px;background:#ffd166;box-shadow:0 0 18px 6px rgba(255,209,102,.65)}
 .roof{position:absolute;left:58px;top:22px;width:24px;height:6px;background:#9a2a20}
-.rock{position:absolute;left:24px;top:100px;width:92px;height:22px;background:#4a4248;border-radius:10px 10px 0 0}
+.rock{position:absolute;left:10px;top:98px;width:120px;height:44px;background:#4a4248;border-radius:16px 16px 0 0}
 .beam{position:absolute;left:70px;top:34px;width:200px;height:64px;margin-top:-32px;transform-origin:0 50%;
   background:linear-gradient(90deg,rgba(255,209,102,.8),rgba(255,209,102,0));clip-path:polygon(0 45%,100% 0,100% 100%,0 55%);
   animation:sweep 3.2s linear infinite}
@@ -83,9 +84,7 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
   font:600 14px/1.2 inherit;text-decoration:none;cursor:pointer;transition:background .15s}
 .btn:hover,.btn:focus-visible{background:hsl(var(--primary-hover));outline:none}
 .badge{position:absolute;left:calc(12px + env(safe-area-inset-left));bottom:calc(10px + env(safe-area-inset-bottom));
-  display:inline-flex;align-items:center;gap:8px;font-size:12px;color:hsl(var(--muted-foreground));z-index:3}
-.badge-pill{padding:2px 8px;border-radius:9999px;background:hsl(var(--muted));color:hsl(var(--foreground));
-  border:1px solid hsl(var(--border));font-size:10px;font-weight:600;letter-spacing:.07em;text-transform:uppercase}
+  font-size:12px;color:hsl(var(--muted-foreground));z-index:3}
 #toast-region{position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:10;pointer-events:none}
 #toast{position:fixed;inset:auto auto calc(18px + env(safe-area-inset-bottom)) 50%;transform:translateX(-50%) translateY(8px);
   margin:0;padding:8px 12px 8px 16px;border-radius:9999px;
@@ -120,7 +119,7 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
       <div id="err" role="alert"></div>
     </div>
   </div>
-  <div class="badge"><span>v__VERSION__ · __SHA__</span><span class="badge-pill">Preview</span></div>
+  <div class="badge">v__VERSION__ · __SHA__</div>
 </div>
 <div id="toast-region" role="region" aria-label="Notifications">
   <div id="toast" popover="manual"><span id="toast-txt"></span><button type="button" id="toast-close" aria-label="Dismiss">×</button></div>

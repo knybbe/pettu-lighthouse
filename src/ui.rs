@@ -39,66 +39,49 @@ pub struct Ui {
     pub dpi: f32,
     pub k: f32,
     pub p: Pointer,
-    /// Device-pixel font sizes whose glyphs are already in the atlas.
-    ready_sizes: Vec<u16>,
-    pending: std::cell::RefCell<Vec<u16>>,
+    /// Fixed set of font sizes warmed once before any text is drawn so
+    /// macroquad's glyph atlas never resizes or deletes its texture mid-run.
+    warmed: bool,
     /// Buttons laid out this frame (id, rect) — exported in debug mode.
     pub buttons: Vec<(String, Rect)>,
 }
 
 /// Characters pre-rasterised for every font size in use.
 const GLYPHS: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~äöåÄÖÅ·";
+const FONT_SIZES: [u16; 4] = [16, 24, 36, 56];
 
 impl Ui {
     pub fn new(p: Pointer) -> Ui {
-        Ui { dpi: 1.0, k: 1.0, p, ready_sizes: Vec::new(), pending: Default::default(), buttons: Vec::new() }
+        Ui { dpi: 1.0, k: 1.0, p, warmed: false, buttons: Vec::new() }
     }
 
-    /// Rasterise glyphs for font sizes first requested last frame. Must run
-    /// before anything is drawn: growing macroquad's glyph atlas mid-frame
-    /// deletes a texture that queued draws still reference.
+    /// Pre-rasterise the fixed glyph sizes once at startup before any text is
+    /// drawn. Growing macroquad's glyph atlas mid-session deletes its old GL
+    /// texture, which causes WebGL `glBindTexture` errors on already-queued
+    /// batches.
     pub fn warm_fonts(&mut self) {
-        let pending: Vec<u16> = self.pending.borrow_mut().drain(..).collect();
-        if pending.is_empty() {
+        if self.warmed {
             return;
         }
+        self.warmed = true;
         let chars: Vec<char> = GLYPHS.chars().collect();
         let font = get_default_font();
-        for fs in pending {
-            if !self.ready_sizes.contains(&fs) {
-                font.populate_font_cache(&chars, fs);
-                self.ready_sizes.push(fs);
-            }
+        for fs in FONT_SIZES {
+            font.populate_font_cache(&chars, fs);
         }
     }
 
-    /// Snap a logical size to a font size ladder (≈8% steps) in device px,
-    /// falling back to the nearest cached size until the new one is warmed.
+    /// Pick the nearest pre-warmed font size and compute the crisp draw scale.
     fn font_px(&self, size: f32) -> (u16, f32) {
         let want = (size * self.dpi).max(6.0);
-        let q = (want.ln() / 1.08f32.ln()).round();
-        let snapped = 1.08f32.powf(q).round() as u16;
-        let fs = if self.ready_sizes.contains(&snapped) {
-            snapped
-        } else {
-            let mut p = self.pending.borrow_mut();
-            if !p.contains(&snapped) {
-                p.push(snapped);
-            }
-            match self.ready_sizes.iter().min_by_key(|&&r| (r as i32 - snapped as i32).abs()) {
-                Some(&r) => r,
-                None => snapped,
-            }
-        };
+        let fs = FONT_SIZES
+            .into_iter()
+            .min_by(|&a, &b| (a as f32 - want).abs().partial_cmp(&(b as f32 - want).abs()).unwrap())
+            .unwrap_or(24);
         (fs, want / fs as f32 / self.dpi)
     }
 
     pub fn text_size(&self, s: &str, size: f32) -> Vec2 {
-        if self.ready_sizes.is_empty() {
-            // Nothing cached yet (first frame): estimate, never rasterise mid-frame.
-            self.font_px(size);
-            return vec2(s.chars().count() as f32 * size * 0.55, size);
-        }
         let (fs, scale) = self.font_px(size);
         let d = measure_text(s, None, fs, scale);
         vec2(d.width, size)
@@ -106,10 +89,6 @@ impl Ui {
 
     /// Draw text with its vertical centre at `cy`.
     pub fn text(&self, s: &str, x: f32, cy: f32, size: f32, color: Color, align: Align) {
-        if self.ready_sizes.is_empty() {
-            self.font_px(size);
-            return;
-        }
         let (fs, scale) = self.font_px(size);
         let d = measure_text(s, None, fs, scale);
         let x = match align {

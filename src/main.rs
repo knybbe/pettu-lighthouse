@@ -889,13 +889,13 @@ impl App {
             let ts = (18.0 * k).min(slot * 0.30);
             let cy = hud / 2.0;
             let x0 = start + slot * 0.5;
-            ui::icon_boat(x0 - slot * 0.22, cy, ts * 1.2, saved_col);
-            u.text(&saved_txt, x0 - slot * 0.06, cy, ts, saved_col, Align::Left);
+            ui::icon_boat(x0 - slot * 0.26, cy, ts * 1.15, saved_col);
+            u.text(&saved_txt, x0 - slot * 0.04, cy, ts, saved_col, Align::Left);
             let x1 = start + slot * 1.5;
-            ui::icon_wreck(x1 - slot * 0.22, cy, ts, RED);
-            u.text(&wreck_txt, x1 - slot * 0.06, cy, ts, wcol, Align::Left);
+            ui::icon_wreck(x1 - slot * 0.24, cy, ts, RED);
+            u.text(&wreck_txt, x1 - slot * 0.04, cy, ts, wcol, Align::Left);
             let x2 = start + slot * 2.5;
-            ui::icon_wind(x2 - slot * 0.18, cy, ts * 1.4, wind, strength, wind_col);
+            ui::icon_wind(x2 - slot * 0.20, cy, ts * 1.35, wind, strength, wind_col);
             u.text(wl, x2, cy, ts * 0.8, INK_DIM, Align::Left);
         }
 
