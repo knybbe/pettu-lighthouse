@@ -279,21 +279,17 @@ impl World {
             let path = &self.level.paths[b.path];
             let target = path[b.wp];
             let confident = b.trust > 0.0;
-            let speed;
-            let drift;
-            if confident {
+            let (speed, drift) = if confident {
                 let to = target - b.pos;
                 let want = to.y.atan2(to.x);
                 let diff = wrap_angle(want - b.heading);
                 let max_turn = BOAT_TURN_RATE * dt;
                 b.heading = wrap_angle(b.heading + diff.clamp(-max_turn, max_turn));
                 // Slow down for sharp turns so boats can't orbit a waypoint.
-                speed = BOAT_SPEED * (1.0 - 0.5 * (diff.abs() / PI));
-                drift = wind * LIT_WIND_FACTOR;
+                (BOAT_SPEED * (1.0 - 0.5 * (diff.abs() / PI)), wind * LIT_WIND_FACTOR)
             } else {
-                speed = BOAT_SPEED * DARK_SPEED_FACTOR;
-                drift = wind;
-            }
+                (BOAT_SPEED * DARK_SPEED_FACTOR, wind)
+            };
             b.pos += vec2(b.heading.cos(), b.heading.sin()) * speed * dt + drift * dt;
 
             let is_last = b.wp + 1 == path.len();

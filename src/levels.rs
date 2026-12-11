@@ -35,6 +35,18 @@ fn pts(p: &[(f32, f32)]) -> Vec<Vec2> {
     p.iter().map(|&(x, y)| vec2(x, y)).collect()
 }
 
+/// Spawn schedule: boats cycle through `order` (path indices), `spacing`
+/// seconds apart with a fixed little rhythm so arrivals don't feel metronomic.
+fn schedule(order: &[usize], count: usize, spacing: f32) -> Vec<(f32, usize)> {
+    const RHYTHM: [f32; 5] = [0.0, 0.35, -0.25, 0.15, -0.3];
+    (0..count)
+        .map(|i| {
+            let t = 0.5 + i as f32 * spacing + if i == 0 { 0.0 } else { RHYTHM[i % 5] * spacing };
+            (t, order[i % order.len()])
+        })
+        .collect()
+}
+
 fn circles(p: &[(f32, f32, f32)]) -> Vec<(Vec2, f32)> {
     p.iter().map(|&(x, y, r)| (vec2(x, y), r)).collect()
 }
@@ -144,7 +156,7 @@ fn level_raw(n: usize) -> Level {
             ]),
             land,
             paths: vec![route_ne(), route_nw()],
-            spawns: vec![(0.5, 0), (16.0, 1)],
+            spawns: vec![(0.5, 0), (22.0, 1)],
             allowed_wrecks: 1,
             wind: vec2(0.0, 0.0),
             fog: 0.0,
@@ -177,7 +189,7 @@ fn level_raw(n: usize) -> Level {
             ]),
             land,
             paths: vec![route_ne(), route_e(), route_w(), route_s()],
-            spawns: vec![(0.5, 0), (8.0, 2), (20.0, 1), (30.0, 3), (44.0, 2)],
+            spawns: schedule(&[0, 2, 1, 3], 8, 7.5),
             allowed_wrecks: 1,
             wind: vec2(0.0, 0.0),
             fog: 0.0,
@@ -211,9 +223,9 @@ fn level_raw(n: usize) -> Level {
             ]),
             land,
             paths: vec![route_nw(), route_n(), route_sw(), route_s(), route_ne()],
-            spawns: vec![(0.5, 1), (10.0, 0), (22.0, 2), (34.0, 4), (46.0, 3), (58.0, 1)],
+            spawns: schedule(&[1, 0, 2, 4, 3], 9, 7.0),
             allowed_wrecks: 2,
-            wind: vec2(2.6, 0.9),
+            wind: vec2(3.0, 1.0),
             fog: 0.0,
             rain: 0.6,
             beam_range: 150.0,
@@ -245,20 +257,12 @@ fn level_raw(n: usize) -> Level {
             ]),
             land,
             paths: vec![route_e(), route_se(), route_w(), route_ne(), route_nw()],
-            spawns: vec![
-                (0.5, 0),
-                (9.0, 2),
-                (19.0, 1),
-                (29.0, 3),
-                (40.0, 4),
-                (52.0, 0),
-                (63.0, 2),
-            ],
+            spawns: schedule(&[0, 2, 1, 3, 4], 11, 5.8),
             allowed_wrecks: 2,
-            wind: vec2(-0.8, -0.6),
+            wind: vec2(-1.4, -1.0),
             fog: 1.0,
             rain: 0.3,
-            beam_range: 95.0,
+            beam_range: 88.0,
             lightning: None,
             start_angle: 0.3,
             seed: 44,
@@ -299,19 +303,9 @@ fn level_raw(n: usize) -> Level {
                 route_se(),
                 route_n(),
             ],
-            spawns: vec![
-                (0.5, 0),
-                (7.0, 3),
-                (15.0, 6),
-                (24.0, 2),
-                (32.0, 1),
-                (41.0, 4),
-                (50.0, 5),
-                (59.0, 0),
-                (68.0, 3),
-            ],
+            spawns: schedule(&[0, 3, 6, 2, 1, 4, 5], 15, 4.8),
             allowed_wrecks: 3,
-            wind: vec2(1.6, 2.0),
+            wind: vec2(2.2, 2.6),
             fog: 0.35,
             rain: 1.0,
             beam_range: 125.0,
@@ -407,6 +401,45 @@ mod tests {
             let (o, saved, wrecks, t) = run(n, |_| BeamInput::None);
             println!("level {n} idle: {o:?} saved {saved} wrecks {wrecks} at {t:.1}s");
             assert_eq!(o, Outcome::Lost, "idle play should not win level {n}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod difficulty {
+    use super::*;
+    use crate::sim::*;
+
+    /// Not a pass/fail test: prints how a sluggish "human-like" pilot fares.
+    #[test]
+    #[ignore]
+    fn difficulty_report() {
+        for react in [0.4f32, 0.8, 1.2] {
+            for n in 1..=LEVEL_COUNT {
+                let mut wins = 0;
+                let mut wrecks_total = 0;
+                for seed in 0..10u32 {
+                    let mut w = World::new(level(n));
+                    let mut ap = Autopilot::new();
+                    let mut ev = Vec::new();
+                    let mut held = BeamInput::None;
+                    let mut next = 0.0;
+                    let mut rng = Rng::new(seed + 100);
+                    while w.outcome == Outcome::Playing && w.time < 400.0 {
+                        if w.time >= next {
+                            held = match ap.input(&w) {
+                                BeamInput::Target(a) => BeamInput::Target(a + rng.range(-0.15, 0.15)),
+                                x => x,
+                            };
+                            next = w.time + react * rng.range(0.6, 1.4);
+                        }
+                        w.update(1.0 / 60.0, held, &mut ev);
+                    }
+                    wins += (w.outcome == Outcome::Won) as u32;
+                    wrecks_total += w.wrecks;
+                }
+                println!("react {react:.1}s level {n}: wins {wins}/10, avg wrecks {:.1}", wrecks_total as f32 / 10.0);
+            }
         }
     }
 }

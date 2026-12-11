@@ -27,7 +27,7 @@ impl View {
         let raw = (avail.w / focus.w).min(avail.h / focus.h) * dpi; // device px per world px
         let int = raw.floor();
         // Integer scaling when it doesn't waste much space; otherwise fractional.
-        let dev_zoom = if int >= 3.0 && int / raw >= 0.8 { int } else { raw.max(0.5) };
+        let dev_zoom = if int >= 3.0 && int / raw >= 0.9 { int } else { raw.max(0.5) };
         let zoom = dev_zoom / dpi;
         let center_screen = vec2(avail.x + avail.w / 2.0, avail.y + avail.h / 2.0);
         let center_world = focus.center();
@@ -39,11 +39,11 @@ impl View {
         View { zoom, rt_w, rt_h, origin, offset }
     }
 
-    pub fn to_screen(&self, w: Vec2) -> Vec2 {
+    pub fn to_screen(self, w: Vec2) -> Vec2 {
         self.offset + (w - self.origin) * self.zoom
     }
 
-    pub fn to_world(&self, s: Vec2) -> Vec2 {
+    pub fn to_world(self, s: Vec2) -> Vec2 {
         self.origin + (s - self.offset) / self.zoom
     }
 }
@@ -58,6 +58,8 @@ pub struct LightParams {
     pub time: f32,
     pub wind: Vec2,
     pub dim: f32,
+    /// 0 = full swell, 1 = mostly flat sea (map screen).
+    pub calm: f32,
 }
 
 pub struct Renderer {
@@ -102,6 +104,7 @@ uniform vec2 LightPos;
 uniform vec4 Beam;   // angle, half width, range, glow radius
 uniform vec4 Env;    // time, flash, fog, dim
 uniform vec2 Wind;
+uniform float Calm;
 
 float bayer2(vec2 a) { a = floor(a); return fract(dot(a, vec2(0.5, a.y * 0.75))); }
 float bayer4(vec2 a) { return bayer2(0.5 * a) * 0.25 + bayer2(a); }
@@ -120,10 +123,10 @@ void main() {
     float bend = sin(q.x * 0.07 + t * 0.4) * 2.2 + sin(q.x * 0.023 - t * 0.2) * 3.0;
     float crest = sin(q.y * 0.42 + bend + t * 1.1);
     float breakup = sin(q.x * 0.21 - q.y * 0.09 + t * 0.8) + 0.6 * sin(q.x * 0.11 + q.y * 0.17 - t * 0.6);
-    float wv = crest + 0.35 * breakup;
+    float wv = (crest + 0.35 * breakup) * (1.0 - 0.45 * Calm);
     float band = step(0.95, wv) + step(1.22, wv);
     vec3 seaDark = vec3(0.016, 0.030, 0.068) + band * vec3(0.006, 0.012, 0.024);
-    vec3 seaLit = vec3(0.12, 0.20, 0.27) + band * vec3(0.10, 0.12, 0.12) + step(1.30, wv) * vec3(0.22, 0.22, 0.20);
+    vec3 seaLit = vec3(0.19, 0.23, 0.27) + band * vec3(0.09, 0.10, 0.10) + step(1.30, wv) * vec3(0.20, 0.20, 0.18);
 
     // Light mask: beam cone + lighthouse glow, dithered into 4 levels.
     vec2 d = w + 0.5 - LightPos;
@@ -142,7 +145,7 @@ void main() {
 
     vec3 litC = mix(seaLit, lit.rgb, lit.a);
     vec3 darkC = mix(seaDark, drk.rgb, drk.a);
-    vec3 warm = vec3(1.25, 1.06, 0.72);
+    vec3 warm = vec3(1.40, 1.12, 0.66);
     vec3 cold = vec3(0.86, 0.93, 1.18);
     vec3 tint = mix(warm, cold, step(L + 0.01, flash));
     vec3 c = mix(darkC, litC * tint, Lf);
@@ -152,10 +155,10 @@ void main() {
     haze = floor(haze * 24.0 + b) / 24.0;
     c += vec3(1.0, 0.78, 0.36) * haze;
     // Warm wash inside the cone so the beam reads as lamplight.
-    c += vec3(0.20, 0.13, 0.03) * floor(cone * (1.0 - dist / Beam.z) * 6.0 + b) / 6.0;
+    c += vec3(0.34, 0.22, 0.04) * floor(cone * (1.0 - dist / Beam.z) * 6.0 + b) / 6.0;
 
     // Fog veil.
-    c = mix(c, vec3(0.28, 0.32, 0.36) * (0.22 + 0.78 * Lf), Env.z * 0.32);
+    c = mix(c, vec3(0.26, 0.30, 0.34) * (0.38 + 0.62 * Lf), Env.z * 0.40);
     c *= Env.w;
     gl_FragColor = vec4(c, 1.0);
 }
@@ -179,6 +182,7 @@ impl Renderer {
                     UniformDesc::new("Beam", UniformType::Float4),
                     UniformDesc::new("Env", UniformType::Float4),
                     UniformDesc::new("Wind", UniformType::Float2),
+                    UniformDesc::new("Calm", UniformType::Float1),
                 ],
                 textures: vec!["DarkTex".to_string()],
                 ..Default::default()
@@ -238,6 +242,7 @@ impl Renderer {
             vec4(light.time % 1000.0, light.flash, light.fog, light.dim),
         );
         m.set_uniform("Wind", light.wind);
+        m.set_uniform("Calm", light.calm);
         m.set_texture("DarkTex", self.dark.texture.clone());
         gl_use_material(m);
         draw_texture_ex(
@@ -481,27 +486,29 @@ pub fn draw_boat(b: &Boat, lit: bool, time: f32) {
             let a = 0.55 - k as f32 * 0.1;
             px(q.x, q.y, with_alpha(C_FOAM, a));
         }
-        // Hull: a stubby pixel boat oriented along the heading.
-        let hull = Color::new(0.88, 0.86, 0.80, 1.0);
-        let trim = Color::new(0.20, 0.32, 0.52, 1.0);
+        // Hull: a chunky pixel boat (7x3) oriented along the heading.
+        let hull = Color::new(0.92, 0.90, 0.84, 1.0);
+        let deck = Color::new(0.62, 0.42, 0.24, 1.0);
+        let stripe = Color::new(0.75, 0.22, 0.18, 1.0);
         for i in -3..=3 {
-            let w = if i >= 2 { 0.0 } else { 1.0 };
             let c = p + rot(vec2(i as f32, 0.0), h);
-            px(c.x, c.y, hull);
-            if w > 0.0 {
-                let l = p + rot(vec2(i as f32, -1.0), h);
-                let r = p + rot(vec2(i as f32, 1.0), h);
-                px(l.x, l.y, trim);
-                px(r.x, r.y, trim);
+            px(c.x, c.y, if i == 3 { hull } else if i <= -2 { stripe } else { deck });
+            if i < 3 {
+                let half = if i == 2 { 0.6 } else { 1.0 };
+                let l = p + rot(vec2(i as f32, -half), h);
+                let r = p + rot(vec2(i as f32, half), h);
+                px(l.x, l.y, hull);
+                px(r.x, r.y, hull);
             }
         }
         let cab = p + rot(vec2(-1.0, 0.0), h);
-        px(cab.x, cab.y, Color::new(0.55, 0.36, 0.22, 1.0));
+        draw_rectangle(cab.x.floor(), cab.y.floor(), 1.0, 1.0, Color::new(0.30, 0.42, 0.60, 1.0));
     }
     let lantern = p + rot(vec2(1.0, 0.0), h);
     let flick = 0.85 + 0.15 * (time * 9.0 + b.id as f32 * 1.7).sin();
     if !lit {
-        draw_circle(lantern.x + 0.5, lantern.y + 0.5, 3.0, with_alpha(C_LANTERN, 0.18 * flick));
+        draw_circle(lantern.x + 0.5, lantern.y + 0.5, 3.5, with_alpha(C_LANTERN, 0.22 * flick));
+        draw_circle(lantern.x + 0.5, lantern.y + 0.5, 1.6, with_alpha(C_LANTERN, 0.45 * flick));
     }
     px(lantern.x, lantern.y, with_alpha(C_LANTERN, flick));
 }
@@ -557,7 +564,7 @@ pub fn draw_rain(view: &View, amount: f32, wind: Vec2, time: f32, lit: bool) {
     let h = view.rt_h as f32;
     let n = (w * h / 260.0 * amount) as u32;
     let slant = (wind.x * 0.25).clamp(-1.5, 1.5);
-    let col = if lit { Color::new(0.85, 0.88, 0.92, 0.45) } else { Color::new(0.35, 0.45, 0.62, 0.30) };
+    let col = if lit { Color::new(0.88, 0.90, 0.95, 0.55) } else { Color::new(0.50, 0.60, 0.78, 0.42) };
     let fall = 140.0;
     for i in 0..n {
         let speed = fall * (0.8 + 0.4 * hash(i * 3 + 1));
@@ -567,10 +574,8 @@ pub fn draw_rain(view: &View, amount: f32, wind: Vec2, time: f32, lit: bool) {
         let x = (x0 + y * slant * 0.5 + time * wind.x * 3.0).rem_euclid(w + 20.0) - 10.0;
         let p = view.origin + vec2(x.floor(), y.floor());
         px(p.x, p.y, col);
-        px(p.x + slant.round() * 0.0, p.y + 1.0, col);
-        if lit {
-            px(p.x - slant.round(), p.y + 2.0, with_alpha(col, 0.5));
-        }
+        px(p.x, p.y + 1.0, col);
+        px(p.x - slant.round(), p.y + 2.0, with_alpha(col, 0.5));
     }
 }
 

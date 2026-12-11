@@ -76,9 +76,11 @@ class Game {
     throw new Error(`[${this.label}] timed out waiting for ${what}`);
   }
 
-  /** Wait for an event that arrives after this call. */
-  async next(pred, what, timeout) {
-    const start = this.events.length;
+  /** Current position in the event log (take it before triggering an action). */
+  mark() { return this.events.length; }
+
+  /** Wait for an event at or after `start` (default: now). */
+  async next(pred, what, timeout, start = this.events.length) {
     return this.waitFor((e) => this.events.indexOf(e) >= start && pred(e), what, timeout);
   }
 
@@ -145,8 +147,9 @@ async function screenshotMatrix(browser) {
       await steer(game, vp, 4000);
       await page.screenshot({ path: join(SHOTS, `${label}-5-level.png`) });
       const pause = await game.button('pause');
+      const pm = game.mark();
       await press(page, vp, pause.x, pause.y);
-      await game.next(e => e.ev === 'pause' && e.paused, 'pause');
+      await game.next(e => e.ev === 'pause' && e.paused, 'pause', 10000, pm);
       await sleep(400);
       await page.screenshot({ path: join(SHOTS, `${label}-6-paused.png`) });
       game.assertClean();
@@ -260,32 +263,36 @@ async function firstSession(browser, vp) {
   // Retry from the result panel.
   const retry = await game.button('Retry', 8000);
   await sleep(300);
+  let m = game.mark();
   await press(page, vp, retry.x, retry.y);
-  await game.next(e => e.ev === 'state' && e.screen === 'level' && e.level === 1, 'retry → level 1');
+  await game.next(e => e.ev === 'state' && e.screen === 'level' && e.level === 1, 'retry → level 1', 30000, m);
 
   // Win by steering the beam toward boats from the telemetry.
   console.log(`[${label}] steering toward the boats to win…`);
   let done = null;
-  game.next(e => e.ev === 'win' || e.ev === 'lose', 'result', 150000).then(e => { done = e; }).catch(() => {});
+  game.next(e => e.ev === 'win' || e.ev === 'lose', 'result', 150000, m).then(e => { done = e; }).catch(() => {});
   await steer(game, vp, 150000, () => done);
   if (!done || done.ev !== 'win') throw new Error(`expected to win level 1, got ${JSON.stringify(done)}`);
   await sleep(1800);
   await page.screenshot({ path: join(SHOTS, `${label}-win.png`) });
 
   const mapBtn = await game.button('Map', 8000);
+  m = game.mark();
   await press(page, vp, mapBtn.x, mapBtn.y);
-  const map2 = await game.next(e => e.ev === 'state' && e.screen === 'map', 'map after win');
+  const map2 = await game.next(e => e.ev === 'state' && e.screen === 'map', 'map after win', 30000, m);
   if (map2.unlocked < 2) throw new Error(`level 2 should be unlocked, got ${JSON.stringify(map2)}`);
   if (!(map2.stars[0] >= 1)) throw new Error('level 1 should show stars');
   await sleep(600);
   await page.screenshot({ path: join(SHOTS, `${label}-map-unlocked.png`) });
 
   // Progress persists across reloads (localStorage).
+  m = game.mark();
   await page.reload();
-  await game.next(e => e.ev === 'state' && e.screen === 'title', 'title after reload');
+  await game.next(e => e.ev === 'state' && e.screen === 'title', 'title after reload', 30000, m);
   await sleep(300);
+  m = game.mark();
   await press(page, vp, vp.width / 2, vp.height * 0.6);
-  const map3 = await game.next(e => e.ev === 'state' && e.screen === 'map', 'map after reload');
+  const map3 = await game.next(e => e.ev === 'state' && e.screen === 'map', 'map after reload', 30000, m);
   if (map3.unlocked < 2) throw new Error('progress did not persist across reload');
 
   game.assertClean();

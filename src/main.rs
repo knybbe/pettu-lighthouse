@@ -372,7 +372,8 @@ impl App {
             fog: 0.0,
             time: t,
             wind: vec2(0.6, 0.2),
-            dim: 0.8,
+            dim: 0.62,
+            calm: 1.0,
         };
         self.renderer.frame(&view, &light, || draw_map(unlocked, sel, t), || {});
 
@@ -392,12 +393,12 @@ impl App {
                 clicked = Some(num);
             }
             let col = if locked { Color::new(0.5, 0.55, 0.62, 1.0) } else { INK };
-            u.text_shadow(&num.to_string(), s.x, s.y - view.zoom * 13.0, 20.0 * k, col, Align::Center);
+            u.text_shadow(&num.to_string(), s.x, s.y - view.zoom * 16.0, 20.0 * k, col, Align::Center);
             if stars[i] > 0 {
-                ui::stars_row(s.x, s.y + view.zoom * 12.0, 6.5 * k, stars[i]);
+                ui::stars_row(s.x, s.y + view.zoom * 15.0, 6.5 * k, stars[i]);
             } else if num == unlocked {
                 let a = 0.6 + 0.4 * (t * 4.0).sin();
-                u.text_shadow("NEW", s.x, s.y + view.zoom * 12.0, 13.0 * k, Color::new(1.0, 0.85, 0.4, a), Align::Center);
+                u.text_shadow("NEW", s.x, s.y + view.zoom * 15.0, 13.0 * k, Color::new(1.0, 0.85, 0.4, a), Align::Center);
             }
         }
 
@@ -452,15 +453,19 @@ impl App {
         };
         let k = self.ui.k;
         let hud = self.hud_h();
-        let avail = Rect::new(0.0, hud, sw, sh - hud - 4.0);
+        // Short landscape screens get a HUD column instead of a top bar.
+        let side = sw > sh * 1.45 && sh < 640.0;
+        let field = if side { Rect::new(hud, 0.0, sw - hud, sh) } else { Rect::new(0.0, hud, sw, sh - hud) };
+        let avail = Rect::new(field.x + 2.0, field.y + 2.0, field.w - 4.0, field.h - 4.0);
         let view = View::fit(vec2(sw, sh), self.ui.dpi, avail, FOCUS);
+        let fcx = field.center().x;
         let playing = p.world.outcome == Outcome::Playing;
 
         // ---- input → beam
         let mpos = self.ui.p.pos;
-        let in_field = mpos.y > hud;
+        let in_field = field.contains(mpos);
         let mouse_moved = (mpos - self.last_mouse).length() > 0.5;
-        let dragging = self.ui.p.down && self.press_at.is_some_and(|s| s.y > hud);
+        let dragging = self.ui.p.down && self.press_at.is_some_and(|s| field.contains(s));
         if !p.paused && in_field && (dragging || (mouse_moved && self.last_mouse.x >= 0.0)) {
             self.pointer_aim = true;
         }
@@ -608,68 +613,96 @@ impl App {
         if p.intro_t < 3.2 && playing {
             let a = (3.2 - p.intro_t).min(1.0) * (p.intro_t * 3.0).min(1.0);
             let l = &p.world.level;
-            let cy = hud + (sh - hud) * 0.22;
+            let cy = field.y + field.h * 0.22;
             let title = format!("Level {} · {}", l.number, l.name);
-            let ts = (24.0 * k).min(sw * 0.9 / (u.text_size(&title, 10.0).x / 10.0));
-            draw_rectangle(0.0, cy - ts * 1.1, sw, ts * 2.9, Color::new(0.0, 0.02, 0.06, 0.6 * a));
-            u.text_shadow(&title, sw / 2.0, cy, ts, Color::new(1.0, 0.82, 0.38, a), Align::Center);
-            let is = (15.0 * k).min(sw * 0.9 / (u.text_size(l.intro, 10.0).x / 10.0));
-            u.text_shadow(l.intro, sw / 2.0, cy + ts * 1.15, is, Color::new(0.95, 0.93, 0.86, a), Align::Center);
+            let ts = (24.0 * k).min(field.w * 0.9 / (u.text_size(&title, 10.0).x / 10.0));
+            draw_rectangle(field.x, cy - ts * 1.1, field.w, ts * 2.9, Color::new(0.0, 0.02, 0.06, 0.6 * a));
+            u.text_shadow(&title, fcx, cy, ts, Color::new(1.0, 0.82, 0.38, a), Align::Center);
+            let is = (15.0 * k).min(field.w * 0.9 / (u.text_size(l.intro, 10.0).x / 10.0));
+            u.text_shadow(l.intro, fcx, cy + ts * 1.15, is, Color::new(0.95, 0.93, 0.86, a), Align::Center);
         }
-        if p.level_no == 1 && playing && (p.beam_travel < 2.5 || p.hint_t < 7.0) && p.intro_t > 0.6 {
+        if p.level_no == 1 && playing && !p.paused && (p.beam_travel < 2.5 || p.hint_t < 7.0) && p.intro_t > 0.6 {
             let a = 0.65 + 0.35 * (self.time * 3.0).sin();
             let y = (sh - 40.0 * k).max(view.to_screen(vec2(0.0, 176.0)).y.min(sh - 40.0 * k));
             let msg = "Drag to aim the light";
-            draw_rectangle(sw / 2.0 - 150.0 * k, y - 18.0 * k, 300.0 * k, 36.0 * k, Color::new(0.0, 0.02, 0.06, 0.6));
-            u.text_shadow(msg, sw / 2.0, y, 18.0 * k, Color::new(1.0, 0.9, 0.6, a), Align::Center);
+            let hw = (150.0 * k).min(field.w / 2.0 - 4.0);
+            draw_rectangle(fcx - hw, y - 18.0 * k, hw * 2.0, 36.0 * k, Color::new(0.0, 0.02, 0.06, 0.6));
+            u.text_shadow(msg, fcx, y, 18.0 * k, Color::new(1.0, 0.9, 0.6, a), Align::Center);
             let sub = "Boats only follow the channel while lit";
-            let s2 = (12.0 * k).min(sw * 0.9 / (u.text_size(sub, 10.0).x / 10.0));
+            let s2 = (13.0 * k).min(field.w * 0.9 / (u.text_size(sub, 10.0).x / 10.0));
             if p.hint_t > 3.0 {
-                u.text_shadow(sub, sw / 2.0, y - 30.0 * k, s2, INK_DIM, Align::Center);
+                u.text_shadow(sub, fcx, y - 30.0 * k, s2, INK, Align::Center);
             }
         }
 
         // ---- HUD
         let b = 44.0 * k;
-        draw_rectangle(0.0, 0.0, sw, hud, Color::new(0.01, 0.025, 0.06, 0.78));
-        draw_rectangle(0.0, hud - 1.0, sw, 1.0, Color::new(0.95, 0.78, 0.40, 0.35));
+        let bar = Color::new(0.01, 0.025, 0.06, 0.78);
+        let edge = Color::new(0.95, 0.78, 0.40, 0.35);
         let pause_r = Rect::new(6.0, 6.0, b, b);
+        let mute_r = if side { Rect::new(6.0, sh - b - 6.0, b, b) } else { Rect::new(sw - b - 6.0, 6.0, b, b) };
+        if side {
+            draw_rectangle(0.0, 0.0, hud, sh, bar);
+            draw_rectangle(hud - 1.0, 0.0, 1.0, sh, edge);
+        } else {
+            draw_rectangle(0.0, 0.0, sw, hud, bar);
+            draw_rectangle(0.0, hud - 1.0, sw, 1.0, edge);
+        }
         let pause_clicked = u.button_frame("pause", pause_r);
         ui::icon_pause(pause_r, INK);
-        let mute_r = Rect::new(sw - b - 6.0, 6.0, b, b);
         let mute_clicked = u.button_frame("mute", mute_r);
         ui::icon_speaker(mute_r, INK, self.audio.muted);
 
-        let mid_l = pause_r.right() + 6.0;
-        let mid_r = mute_r.x - 6.0;
-        let slot = (mid_r - mid_l) / 3.0;
-        let ts = (18.0 * k).min(slot * 0.30);
-        let cy = hud / 2.0;
         let needed = p.world.needed();
-        let saved_txt = format!("{}/{}", p.world.saved.min(99), needed);
-        let x0 = mid_l + slot * 0.5;
-        ui::icon_boat(x0 - slot * 0.22, cy, ts * 1.2, if p.world.saved >= needed { GOLD } else { INK });
-        u.text(&saved_txt, x0 - slot * 0.06, cy, ts, if p.world.saved >= needed { GOLD } else { INK }, Align::Left);
-        let x1 = mid_l + slot * 1.5;
+        let saved_col = if p.world.saved >= needed { GOLD } else { INK };
+        let saved_txt = format!("{}/{}", p.world.saved.min(99), p.world.total_boats());
         let wcol = if p.world.wrecks >= p.world.level.allowed_wrecks && p.world.wrecks > 0 { RED } else { INK };
-        ui::icon_wreck(x1 - slot * 0.22, cy, ts, RED);
-        u.text(&format!("{}/{}", p.world.wrecks, p.world.level.allowed_wrecks), x1 - slot * 0.06, cy, ts, wcol, Align::Left);
-        let x2 = mid_l + slot * 2.5;
+        let wreck_txt = format!("{}/{}", p.world.wrecks, p.world.level.allowed_wrecks);
         let wind = p.world.level.wind;
         let strength = (wind.length() / 3.0).min(1.0);
-        ui::icon_wind(x2 - slot * 0.18, cy, ts * 1.4, wind, strength, Color::new(0.65, 0.85, 1.0, 1.0));
         let wl = if strength <= 0.01 { "calm" } else if strength < 0.5 { "wind" } else { "gale" };
-        u.text(wl, x2, cy, ts * 0.8, INK_DIM, Align::Left);
+        let wind_col = Color::new(0.65, 0.85, 1.0, 1.0);
+        if side {
+            // Three stacked cells between the buttons: icon above, value below.
+            let top = pause_r.bottom() + 6.0;
+            let cell = (mute_r.y - 6.0 - top) / 3.0;
+            let cx = hud / 2.0;
+            let ts = (16.0 * k).min(hud * 0.30).min(cell * 0.28);
+            let c0 = top + cell * 0.5;
+            ui::icon_boat(cx, c0 - ts * 0.7, ts * 1.3, saved_col);
+            u.text(&saved_txt, cx, c0 + ts * 0.6, ts, saved_col, Align::Center);
+            let c1 = top + cell * 1.5;
+            ui::icon_wreck(cx, c1 - ts * 0.7, ts, RED);
+            u.text(&wreck_txt, cx, c1 + ts * 0.6, ts, wcol, Align::Center);
+            let c2 = top + cell * 2.5;
+            ui::icon_wind(cx, c2 - ts * 0.7, ts * 1.4, wind, strength, wind_col);
+            u.text(wl, cx, c2 + ts * 0.6, ts * 0.8, INK_DIM, Align::Center);
+        } else {
+            let mid_l = pause_r.right() + 6.0;
+            let mid_r = mute_r.x - 6.0;
+            let slot = ((mid_r - mid_l) / 3.0).min(130.0 * k);
+            let start = (mid_l + mid_r) / 2.0 - slot * 1.5;
+            let ts = (18.0 * k).min(slot * 0.30);
+            let cy = hud / 2.0;
+            let x0 = start + slot * 0.5;
+            ui::icon_boat(x0 - slot * 0.22, cy, ts * 1.2, saved_col);
+            u.text(&saved_txt, x0 - slot * 0.06, cy, ts, saved_col, Align::Left);
+            let x1 = start + slot * 1.5;
+            ui::icon_wreck(x1 - slot * 0.22, cy, ts, RED);
+            u.text(&wreck_txt, x1 - slot * 0.06, cy, ts, wcol, Align::Left);
+            let x2 = start + slot * 2.5;
+            ui::icon_wind(x2 - slot * 0.18, cy, ts * 1.4, wind, strength, wind_col);
+            u.text(wl, x2, cy, ts * 0.8, INK_DIM, Align::Left);
+        }
 
         // ---- pause / result overlays
         let mut action: Option<&str> = None;
-        if pause_clicked || is_key_pressed(KeyCode::P) || is_key_pressed(KeyCode::Escape) {
-            if p.world.outcome == Outcome::Playing {
+        if (pause_clicked || is_key_pressed(KeyCode::P) || is_key_pressed(KeyCode::Escape))
+            && p.world.outcome == Outcome::Playing {
                 p.paused = !p.paused;
                 self.audio.play(Sfx::Click);
                 dlog(self.debug, &format!(r#"{{"ev":"pause","paused":{}}}"#, p.paused));
             }
-        }
         if mute_clicked || is_key_pressed(KeyCode::M) {
             action = Some("mute");
         }
@@ -679,12 +712,13 @@ impl App {
 
         let show_result = p.world.outcome != Outcome::Playing && p.end_t > 1.4;
         if p.paused {
-            draw_rectangle(0.0, hud, sw, sh - hud, Color::new(0.0, 0.0, 0.0, 0.45));
-            let pw = (sw - 32.0).min(300.0 * k);
+            draw_rectangle(field.x, field.y, field.w, field.h, Color::new(0.0, 0.0, 0.0, 0.45));
+            let pw = (field.w - 32.0).min(300.0 * k);
             let bh = 50.0 * k;
             let gap = 10.0 * k;
+            let (bh, gap) = if 60.0 * k + 4.0 * (bh + gap) + gap > field.h - 12.0 { (44.0, 6.0) } else { (bh, gap) };
             let ph = 60.0 * k + 4.0 * (bh + gap) + gap;
-            let r = Rect::new((sw - pw) / 2.0, hud + ((sh - hud) - ph) / 2.0, pw, ph);
+            let r = Rect::new(fcx - pw / 2.0, field.y + (field.h - ph) / 2.0, pw, ph);
             u.panel(r);
             u.text_shadow("Paused", r.x + pw / 2.0, r.y + 32.0 * k, 24.0 * k, GOLD, Align::Center);
             let bx = r.x + 16.0 * k;
@@ -712,11 +746,11 @@ impl App {
         } else if show_result {
             let won = p.world.outcome == Outcome::Won;
             let a = ((p.end_t - 1.4) * 4.0).min(1.0);
-            draw_rectangle(0.0, hud, sw, sh - hud, Color::new(0.0, 0.0, 0.0, 0.45 * a));
-            let pw = (sw - 24.0).min(360.0 * k);
+            draw_rectangle(field.x, field.y, field.w, field.h, Color::new(0.0, 0.0, 0.0, 0.45 * a));
+            let pw = (field.w - 24.0).min(360.0 * k);
             let bh = 50.0 * k;
             let ph = (if won { 220.0 } else { 190.0 }) * k;
-            let r = Rect::new((sw - pw) / 2.0, hud + ((sh - hud) - ph) / 2.0, pw, ph);
+            let r = Rect::new(fcx - pw / 2.0, field.y + (field.h - ph) / 2.0, pw, ph);
             u.panel(r);
             let cx = r.x + pw / 2.0;
             if won {
@@ -793,6 +827,7 @@ fn draw_world(r: &mut Renderer, world: &World, fx: &Effects, view: &View, time: 
         time,
         wind: lvl.wind,
         dim,
+        calm: 0.0,
     };
     r.frame(
         view,
@@ -813,7 +848,19 @@ const MAP_NODES: [Vec2; LEVEL_COUNT] = [
 fn draw_map(unlocked: usize, sel: usize, t: f32) {
     use render::{px, C_FOAM, C_GRANITE, C_GRASS, C_PINE};
     // Mainland coast along the top-left and scattered skerries.
-    let blobs: [(f32, f32, f32); 14] = [
+    let blobs: [(f32, f32, f32); 26] = [
+        (-30.0, -40.0, 30.0),
+        (20.0, -60.0, 26.0),
+        (120.0, -50.0, 18.0),
+        (190.0, -20.0, 14.0),
+        (210.0, 70.0, 12.0),
+        (-40.0, 120.0, 20.0),
+        (-20.0, 220.0, 24.0),
+        (60.0, 240.0, 18.0),
+        (150.0, 230.0, 22.0),
+        (220.0, 200.0, 16.0),
+        (110.0, 200.0, 4.0),
+        (40.0, 205.0, 5.0),
         (-6.0, 10.0, 26.0),
         (18.0, -4.0, 20.0),
         (40.0, -10.0, 16.0),
@@ -852,8 +899,8 @@ fn draw_map(unlocked: usize, sel: usize, t: f32) {
                 continue;
             }
             let p = w[0].lerp(w[1], s as f32 / steps as f32);
-            let c = if open { Color::new(1.0, 0.85, 0.45, 1.0) } else { Color::new(0.45, 0.55, 0.65, 0.8) };
-            px(p.x, p.y, c);
+            let c = if open { Color::new(1.0, 0.85, 0.45, 1.0) } else { Color::new(0.55, 0.62, 0.72, 0.9) };
+            draw_rectangle(p.x.floor(), p.y.floor(), 2.0, 2.0, c);
         }
     }
     // Level islands with their own little lighthouse.
@@ -861,12 +908,12 @@ fn draw_map(unlocked: usize, sel: usize, t: f32) {
         let num = i + 1;
         let locked = num > unlocked;
         if num == sel {
-            let r = 10.5 + (t * 3.0).sin();
+            let r = 12.5 + (t * 3.0).sin();
             draw_circle_lines(n.x, n.y, r, 1.0, Color::new(1.0, 0.85, 0.45, 0.9));
         }
-        draw_circle(n.x, n.y, 7.5, Color::new(C_FOAM.r, C_FOAM.g, C_FOAM.b, 0.6));
-        draw_circle(n.x, n.y, 6.0, if locked { Color::new(0.36, 0.34, 0.36, 1.0) } else { C_GRANITE });
-        draw_circle(n.x - 0.5, n.y - 0.5, 3.5, if locked { Color::new(0.24, 0.27, 0.25, 1.0) } else { C_GRASS });
+        draw_circle(n.x, n.y + 1.0, 9.5, Color::new(C_FOAM.r, C_FOAM.g, C_FOAM.b, 0.6));
+        draw_circle(n.x, n.y + 1.0, 8.0, if locked { Color::new(0.36, 0.34, 0.36, 1.0) } else { C_GRANITE });
+        draw_circle(n.x - 0.5, n.y + 0.5, 5.5, if locked { Color::new(0.24, 0.27, 0.25, 1.0) } else { C_GRASS });
         draw_rectangle(n.x - 1.0, n.y - 4.0, 2.0, 5.0, Color::new(0.92, 0.92, 0.88, 1.0));
         draw_rectangle(n.x - 1.0, n.y - 2.0, 2.0, 1.0, Color::new(0.78, 0.18, 0.15, 1.0));
         let lamp = if locked { Color::new(0.3, 0.3, 0.35, 1.0) } else { Color::new(1.0, 0.9, 0.5, 1.0) };
