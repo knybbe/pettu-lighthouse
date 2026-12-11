@@ -1,18 +1,21 @@
 # Pettu Lighthouse
 
-A small pixel-art browser game. You are the lighthouse keeper on Pettu island
-in the Särkisalo archipelago, Finland, on a stormy night. Boats feel their way
-through the dark toward the little harbor below the lighthouse. Swing the beam
-to show them the channel. A captain only follows the channel while their boat
-is lit, plus a moment of trust afterwards (the ring around each boat). In the
-dark a boat keeps its heading and drifts with the wind, and the rocks are
-only visible in your light or when lightning flashes.
+A small pixel-art browser game (Preview). You are the lighthouse keeper on
+Pettu island in the Särkisalo archipelago, Finland, on a stormy night. Boats
+feel their way through the dark toward the little harbor below the lighthouse.
+Swing the beam to show them the channel. A captain only follows the channel
+while their boat is lit, plus a moment of trust afterwards (the ring around
+each boat). In the dark a boat keeps its heading and drifts with the wind, and
+the rocks are only visible in your light or when lightning flashes.
 
 Play: https://knybbe.github.io/pettu-lighthouse/ (placeholder)
 
-- 5 levels: tutorial, busy evening, wind, sea fog, full storm
+- **5 campaign levels**: tutorial, busy evening, wind, sea fog, full storm
+- **Daily Storm**: a deterministic daily storm seeded from the current UTC
+  date, identical for every keeper that day, with today's best score saved and
+  one-tap emoji Share (`?daily` opens it directly)
 - Win by bringing enough boats home. Stars: 3 for no wrecks, 2 for one, 1 otherwise
-- Progress is saved in the browser (localStorage)
+- Progress and daily best are saved in the browser (`localStorage`)
 
 ## Controls
 
@@ -21,7 +24,7 @@ Play: https://knybbe.github.io/pettu-lighthouse/ (placeholder)
 | Aim the beam | drag anywhere on the sea; the beam turns toward your finger | the beam follows the cursor (no button needed) | A / D or Left / Right |
 | Pause | pause button (top left) | click it | P or Esc |
 | Restart level | Pause → Retry | | R |
-| Mute | speaker button (top right) | click it | M |
+| Mute | speaker button (top right / bottom left in landscape) | click it | M |
 | Confirm / next | tap | click | Enter or Space |
 
 The beam has a top rotation speed and a little inertia, so swinging across
@@ -42,8 +45,8 @@ rustup target add wasm32-unknown-unknown
 cd site && python3 -m http.server 8000  # open http://localhost:8000
 ```
 
-`site/` is a self-contained static site (index.html, mq_js_bundle.js and the
-.wasm file). If `wasm-opt` is installed, the script uses it.
+`site/` is a self-contained static site (`index.html`, `mq_js_bundle.js` and
+the `.wasm` file). If `wasm-opt` is installed, the script uses it.
 
 ### Native
 
@@ -54,24 +57,30 @@ cargo run --release
 On Linux, native builds run without sound by default because macroquad's
 audio backend needs the ALSA headers. With `libasound2-dev` installed, use
 `cargo run --release --features native-audio`. Native builds read
-`PETTU_DEBUG=1` and `PETTU_LEVEL=n` from the environment and save progress
-under `~/.local/share/pettu-lighthouse/`.
+`PETTU_DEBUG=1`, `PETTU_LEVEL=n` and `PETTU_DAILY=YYYY-MM-DD` from the
+environment and save progress under `~/.local/share/pettu-lighthouse/`.
 
-### Debug hooks
+### URL parameters & debug hooks
 
-- `?debug=1` logs machine-readable lines to the browser console, for example
-  `PETTU {"ev":"state","screen":"level","level":1,...}`, the boat positions
-  in CSS pixels every 250 ms (`"ev":"boats"`), the `spawn`, `saved`, `wreck`,
-  `win` and `lose` events, and the button rectangles (`"ev":"ui"`).
-- `?level=N` goes straight to level N after the title tap.
+- `?daily` jumps straight into today's Daily Storm after the title tap.
+- `?daily=YYYY-MM-DD` overrides the UTC date for Daily Storm (useful for
+  replaying or testing a specific day's storm).
+- `?level=N` goes straight to campaign level `N` after the title tap.
+- `?debug=1` logs machine-readable lines to the browser console (`PETTU {...}`),
+  including state transitions, daily seed and layout hash, boat positions in
+  CSS pixels every 250 ms (`"ev":"boats"`), `spawn`/`saved`/`wreck`/`win`/`lose`
+  events, share payloads, and button rectangles (`"ev":"ui"`).
 
 ### Tests
 
 ```sh
-cargo test                  # simulation + level balance (autopilot wins, idle loses)
+cargo test                  # simulation, level balance, Daily Storm validation, WAVs
 cd tests/e2e && npm install
-BASE_URL=http://127.0.0.1:8000 node run.mjs   # screenshots + first-session test
+BASE_URL=http://127.0.0.1:8000 node run.mjs   # session + daily + screenshot matrix
 ```
+
+You can also run a single e2e target with `node run.mjs session`,
+`node run.mjs daily`, or `node run.mjs shots`.
 
 ## Tech
 
