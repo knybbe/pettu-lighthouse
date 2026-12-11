@@ -386,9 +386,13 @@ impl DailyBest {
         if parts.len() != 5 || parts[0] != date {
             return None;
         }
+        let saved: usize = parts[1].parse().ok()?;
+        if saved == 0 {
+            return None;
+        }
         Some(DailyBest {
             date: parts[0].to_string(),
-            saved: parts[1].parse().ok()?,
+            saved,
             total: parts[2].parse().ok()?,
             stars: parts[3].parse::<u8>().ok()?.min(3),
             secs: parts[4].parse().ok()?,
@@ -400,9 +404,25 @@ impl DailyBest {
             > (prev.stars, prev.saved, std::cmp::Reverse(prev.secs))
     }
 
+    /// True only when at least one boat was saved AND this run beats `prev` (if any).
+    pub fn qualifies_as_new_best(&self, prev: Option<&DailyBest>) -> bool {
+        self.saved > 0 && prev.is_none_or(|p| p.saved == 0 || self.is_better_than(p))
+    }
+
     pub fn save(&self) {
         let s = format!("{},{},{},{},{}", self.date, self.saved, self.total, self.stars, self.secs);
         crate::platform::store_set(DAILY_SAVE_KEY, &s);
+    }
+}
+
+/// Format the Daily Storm result panel summary line.
+pub fn result_summary(saved: usize, total: usize, new_best: bool, best: Option<&DailyBest>) -> String {
+    if new_best && saved > 0 {
+        format!("{saved}/{total} saved · new best")
+    } else if let Some(b) = best.filter(|b| b.saved > 0) {
+        format!("{saved}/{total} saved · best today: {}/{}", b.saved, b.total)
+    } else {
+        format!("{saved}/{total} saved")
     }
 }
 
@@ -450,5 +470,36 @@ mod tests {
         );
         let lost = share_text("2026-12-11", &[false, false, false, false], false, 1, 35.0);
         assert!(lost.contains("0/4 saved ☆☆☆ 0:35"));
+    }
+
+    #[test]
+    fn daily_new_best_requires_saved_and_beating_prev() {
+        let zero = DailyBest { date: "2026-12-11".into(), saved: 0, total: 10, stars: 0, secs: 57 };
+        let five = DailyBest { date: "2026-12-11".into(), saved: 5, total: 10, stars: 0, secs: 60 };
+        let eight = DailyBest { date: "2026-12-11".into(), saved: 8, total: 10, stars: 1, secs: 70 };
+        let eight_slower = DailyBest { date: "2026-12-11".into(), saved: 8, total: 10, stars: 1, secs: 80 };
+
+        // 0 saved is never a new best, even with no previous score.
+        assert!(!zero.qualifies_as_new_best(None));
+        assert_eq!(result_summary(0, 10, false, None), "0/10 saved");
+        assert_eq!(result_summary(0, 10, true, None), "0/10 saved");
+
+        // Positive saved with no previous best is a new best.
+        assert!(five.qualifies_as_new_best(None));
+        assert_eq!(result_summary(5, 10, true, Some(&five)), "5/10 saved · new best");
+
+        // Lower or zero score when a previous best exists shows "best today: x/y".
+        assert!(!zero.qualifies_as_new_best(Some(&five)));
+        assert_eq!(result_summary(0, 10, false, Some(&five)), "0/10 saved · best today: 5/10");
+        assert!(!eight_slower.qualifies_as_new_best(Some(&eight)));
+        assert_eq!(result_summary(8, 10, false, Some(&eight)), "8/10 saved · best today: 8/10");
+
+        // Beating previous best qualifies as new best.
+        assert!(eight.qualifies_as_new_best(Some(&five)));
+        assert_eq!(result_summary(8, 10, true, Some(&eight)), "8/10 saved · new best");
+
+        // Legacy 0-saved best is ignored as a previous best.
+        assert!(five.qualifies_as_new_best(Some(&zero)));
+        assert_eq!(result_summary(0, 10, false, Some(&zero)), "0/10 saved");
     }
 }

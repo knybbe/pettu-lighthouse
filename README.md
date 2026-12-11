@@ -1,6 +1,6 @@
 # Pettu Lighthouse
 
-A small pixel-art browser game (Preview). You are the lighthouse keeper on
+A small pixel-art browser game (v0.1.1, Preview). You are the lighthouse keeper on
 Pettu island in the Särkisalo archipelago, Finland, on a stormy night. Boats
 feel their way through the dark toward the little harbor below the lighthouse.
 Swing the beam to show them the channel. A captain only follows the channel

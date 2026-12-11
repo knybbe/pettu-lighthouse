@@ -5,6 +5,25 @@
 
 #[cfg(target_arch = "wasm32")]
 mod imp {
+    use std::sync::Mutex;
+
+    static PENDING_ACTIONS: Mutex<Vec<(i32, i32)>> = Mutex::new(Vec::new());
+
+    /// Receive an accessibility button activation from JS (exported from wasm).
+    #[no_mangle]
+    pub extern "C" fn pettu_action(code: i32, arg: i32) {
+        if let Ok(mut q) = PENDING_ACTIONS.lock() {
+            q.push((code, arg));
+        }
+    }
+
+    pub fn take_actions() -> Vec<(i32, i32)> {
+        PENDING_ACTIONS
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default()
+    }
+
     #[link(wasm_import_module = "env")]
     extern "C" {
         fn pettu_log(ptr: *const u8, len: u32);
@@ -14,6 +33,7 @@ mod imp {
         fn pettu_query_str(kptr: *const u8, klen: u32, buf: *mut u8, buf_len: u32) -> i32;
         fn pettu_share(ptr: *const u8, len: u32);
         fn pettu_ready();
+        fn pettu_sync(ptr: *const u8, len: u32);
     }
 
     /// Lets the JS plugin loader verify the plugin is used by this crate.
@@ -62,6 +82,10 @@ mod imp {
     pub fn ready() {
         unsafe { pettu_ready() }
     }
+
+    pub fn sync(json: &str) {
+        unsafe { pettu_sync(json.as_ptr(), json.len() as u32) }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -109,6 +133,12 @@ mod imp {
     }
 
     pub fn ready() {}
+
+    pub fn sync(_json: &str) {}
+
+    pub fn take_actions() -> Vec<(i32, i32)> {
+        Vec::new()
+    }
 }
 
-pub use imp::{log, query_int, query_str, ready, share, store_get, store_set};
+pub use imp::{log, query_int, query_str, ready, share, store_get, store_set, sync, take_actions};

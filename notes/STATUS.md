@@ -1,4 +1,4 @@
-# Pettu Lighthouse: status (prototype v0.1.0, Preview)
+# Pettu Lighthouse: status (prototype v0.1.1, Preview)
 
 _Updated 2026-12-11._
 
@@ -42,11 +42,27 @@ _Updated 2026-12-11._
     `window.prompt`, and shows a Yearly Labs pill toast `"Shared!"` /
     `"Copied!"`).
   - Today's best result persists in localStorage (`pettu-lighthouse-daily-v1`).
-- **Screens & Preview label**: title (live autopilot demo, `PREVIEW` pill,
-  Daily Storm button) → archipelago map (5 island nodes, stars, NEW marker,
-  `PREVIEW` pill in top-right corner, Daily Storm button) → level → win/lose
-  or Daily result panel. Pause panel with Resume / Retry / Map / Sound. Mute
-  button in the HUD and on the map.
+    `"new best"` only displays when `saved > 0` and the run beats the previous
+    best; otherwise the panel shows `"best today: x/y"` (or just `"x/y saved"`
+    if no prior best exists). Campaign results also never show `"new best"` for
+    a 0-saved run.
+- **Screens, Preview label & first-play HUD**: title (live autopilot demo,
+  `PREVIEW` pill, Daily Storm button) → archipelago map (5 island nodes, stars,
+  NEW marker, `PREVIEW` pill in top-right corner, Daily Storm button) → level →
+  win/lose or Daily result panel. Pause panel with Resume / Retry / Map / Sound.
+  Mute button in the HUD and on the map. On a player's first session (before any
+  progress is stored), short `"saved"` and `"wrecks"` labels appear beneath the
+  HUD counters in both top-bar and landscape side-column layouts; once progress
+  exists, the HUD switches to the compact icon-only layout.
+- **Accessibility**: `<canvas id="glcanvas">` exposes `role="application"`,
+  `tabindex="0"`, and a descriptive `aria-label` covering aiming and keyboard
+  shortcuts. A visually hidden `<nav id="a11y-controls">` layer (1×1 clipped,
+  `pointer-events: none`, not `display: none`) mirrors real `<button>` elements
+  for the active screen (`title`, `map`, `level`, `pause`, `result`), kept in
+  sync from Rust via the `pettu_sync(json)` plugin call and activating actions
+  via the exported `pettu_action(code, arg)` wasm function. An `aria-live="polite"`
+  region announces level start, pause/resume, win, and lose events. All page
+  content is wrapped in proper landmarks (`<main>`, `role="region"`).
 - **Progress persists** in localStorage (`pettu-lighthouse-progress-v1`,
   `pettu-lighthouse-daily-v1`, `pettu-lighthouse-muted`) through the `pettu`
   miniquad JS plugin in `web/index.html`. Natively saved under
@@ -65,19 +81,23 @@ _Updated 2026-12-11._
   Yearly Labs HSL tokens with automatic `prefers-color-scheme` light/dark
   switching (`color-scheme: light dark`), system UI sans stack, semibold
   headings, pill buttons and `PREVIEW` badge, animated CSS lighthouse in a
-  night-sea porthole, load %, WebGL/timeout error card, accessible Share
-  toast (`popover="manual"` with class fallback), and `v0.1.0 · <sha>` badge.
-  In-canvas primary buttons (`Play`, `Next`, `Daily Storm`, `Share`) and
-  `PREVIEW` pills borrow the Yearly Labs sky-blue primary accent.
+  night-sea porthole, load %, WebGL/timeout error card (with native `<button>`
+  Reload), accessible Share toast (`popover="manual"` with class fallback), and
+  `v0.1.1 · <sha>` badge. Light-mode `--primary` is darkened to
+  `hsl(201 96% 28%)` (6.9:1 against white) so the `PREVIEW` pill and Reload
+  button exceed WCAG 4.5:1 contrast while preserving the Yearly Labs look and
+  dark-mode styling. In-canvas primary buttons (`Play`, `Next`, `Daily Storm`,
+  `Share`) and `PREVIEW` pills borrow the Yearly Labs sky-blue primary accent.
 - **Licence**: proprietary (`LICENSE`, `license-file = "LICENSE"` and
   `publish = false` in `Cargo.toml`).
 - **CI**: `.github/workflows/pages.yml` deploys on push to `main` or manual
   dispatch only.
-- **Tests**: `cargo test` (9 tests passing, 0 warnings, `cargo clippy` clean)
-  covers channel clearance, always-lit win, idle loss, autopilot win, WAV
-  encoding, UTC civil date math, Daily Storm determinism/validity across 30
-  consecutive dates, and Share text formatting. An ignored `difficulty_report`
-  benchmark tests a sluggish pilot across campaign levels.
+- **Tests**: `cargo test` (11 tests passing, 0 warnings, `cargo clippy` clean
+  on both native and `wasm32-unknown-unknown`) covers channel clearance,
+  always-lit win, idle loss, autopilot win, WAV encoding, UTC civil date math,
+  Daily Storm determinism/validity across 30 consecutive dates, Share text
+  formatting, and Daily/Campaign `new best` guards. An ignored
+  `difficulty_report` benchmark tests a sluggish pilot across campaign levels.
 
 ## Controls
 
@@ -91,37 +111,46 @@ _Updated 2026-12-11._
 ## Sizes
 
 - wasm (release, `opt-level = "z"`, LTO, strip; `wasm-opt` is not installed on
-  this machine): **482,458 bytes raw (~471 KB), 186,977 bytes gzip (~183 KB)**.
+  this machine): **491,028 bytes raw (~480 KB), 190,071 bytes gzip (~186 KB)**.
 - `mq_js_bundle.js`: 37,407 bytes (~36.5 KB).
-- `index.html`: 16,726 bytes (~16.3 KB).
+- `index.html`: 19,527 bytes (~19.1 KB).
 
 ## How the e2e runs
 
 ```sh
 ./scripts/build-web.sh
 python3 -m http.server 8765 --bind 127.0.0.1 --directory site &   # any free port
-cd tests/e2e && npm install        # playwright 1.66.0 (chromium build 1259)
-BASE_URL=http://127.0.0.1:8765 node run.mjs   # or: run.mjs shots | session | daily
+cd tests/e2e && npm install        # playwright 1.66.0 + @axe-core/playwright
+BASE_URL=http://127.0.0.1:8765 node run.mjs   # or: run.mjs a11y | shots | session | daily
 ```
 
+- `a11y`: runs `@axe-core/playwright` (excluding intentional canvas
+  `meta-viewport`) on the loading screen, active game page, and 404 error card
+  in both light and dark modes (0 violations); asserts canvas `role`,
+  `tabindex="0"`, and `aria-label`; walks `title → map → level → pause → level
+  → result → map` through the visually hidden `<button>` layer, confirming real
+  pause/resume via debug telemetry, sound toggle updates, and `aria-live`
+  announcements.
 - `session`: fresh 412×915 touch phone (CDP touch) and 1440×900 desktop
   mouse — start, open level 1, lose on purpose, Retry, win via `?debug=1`
   telemetry, confirm level 2 unlocked with stars on map, reload and confirm
-  localStorage persistence.
+  localStorage persistence and compact post-progress HUD in level 2.
 - `daily`: plays `?daily=2026-12-11&debug=1` twice (phone touch with stubbed
   `navigator.share` + desktop mouse with stubbed `navigator.clipboard.writeText`),
   asserts identical `seed` and `hash`, asserts exact 3-line Share text format
-  and `"Shared!"` / `"Copied!"` toast, saves Daily result panel screenshots,
-  and checks the map `daily` button afterwards.
+  and `"Shared!"` / `"Copied!"` toast, verifies hidden `Share`/`Retry`/`Map`
+  result controls, saves Daily result panel screenshots, and checks the map
+  `daily` button afterwards.
 - `shots`: 5 viewports (412×915, 360×780, 844×390, 820×1180, 1440×900) ×
   light/dark — loading page (with 1.5 s delayed wasm), title, map, level
   intro, level in progress, and pause panel to `tests/e2e/shots/` (gitignored).
 - Chromium flags: `--use-angle=swiftshader --enable-unsafe-swiftshader`.
-- **Last result**: **PASSED** (`node run.mjs all` — `session-phone-412x915`,
+- **Last result**: **PASSED** (`node run.mjs all` — `axe` clean on loading,
+  game, and error card in light and dark; `a11y-flow`; `session-phone-412x915`,
   `session-desktop-1440x900`, `daily-share-phone-412x915`,
   `daily-clipboard-desktop-1440x900` (`seed=2605881371`, `hash=3008df64`),
   and all 10 light/dark viewport screenshot passes with 0 console/page/WebGL
-  errors; all screenshots visually reviewed).
+  errors; all screenshots visually reviewed for layout and contrast).
 
 ## Decisions and notes
 

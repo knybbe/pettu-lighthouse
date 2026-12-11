@@ -11,13 +11,14 @@
 // Fails on any console error or page error.
 
 import { chromium } from 'playwright';
+import AxeBuilder from '@axe-core/playwright';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BASE = (process.env.BASE_URL || process.argv.find(a => a.startsWith('http')) || 'http://127.0.0.1:8000').replace(/\/$/, '');
-const MODE = process.argv.find(a => ['shots', 'session', 'daily', 'all'].includes(a)) || 'all';
+const MODE = process.argv.find(a => ['shots', 'session', 'daily', 'a11y', 'all'].includes(a)) || 'all';
 const SHOTS = join(HERE, 'shots');
 mkdirSync(SHOTS, { recursive: true });
 
@@ -295,6 +296,14 @@ async function firstSession(browser, vp) {
   const map3 = await game.next(e => e.ev === 'state' && e.screen === 'map', 'map after reload', 30000, m);
   if (map3.unlocked < 2) throw new Error('progress did not persist across reload');
 
+  // Enter level 2 after progress exists to capture the compact (icon-only) HUD.
+  const play2 = await game.button('Play', 8000);
+  m = game.mark();
+  await press(page, vp, play2.x, play2.y);
+  await game.next(e => e.ev === 'state' && e.screen === 'level' && e.level === 2, 'level 2 after reload', 30000, m);
+  await sleep(600);
+  await page.screenshot({ path: join(SHOTS, `${label}-level2-compact-hud.png`) });
+
   game.assertClean();
   await context.close();
   console.log(`session ok: ${label}`);
@@ -367,6 +376,14 @@ async function runDailyOnce(browser, vp, mode, date) {
   await sleep(1800);
   await page.screenshot({ path: join(SHOTS, `${label}-result.png`) });
 
+  // Daily result screen should expose Share, Retry, Map in the hidden a11y layer.
+  const dailyA11y = await waitA11yScreen(page, 'result');
+  for (const want of ['Share', 'Retry', 'Map']) {
+    if (!dailyA11y.labels.includes(want)) {
+      throw new Error(`[${label}] daily result a11y missing "${want}": ${JSON.stringify(dailyA11y.labels)}`);
+    }
+  }
+
   const shareBtn = await game.button('Share', 8000);
   m = game.mark();
   await press(page, vp, shareBtn.x, shareBtn.y);
@@ -412,11 +429,194 @@ async function dailyTest(browser) {
   console.log(`daily determinism ok: seed=${a.seed} hash=${a.hash}`);
 }
 
+// -------------------------------------------------------------------- a11y
+
+async function getA11yState(page) {
+  return page.evaluate(() => {
+    const nav = document.getElementById('a11y-controls');
+    if (!nav) return null;
+    const style = getComputedStyle(nav);
+    const buttons = [...nav.querySelectorAll('button')].map(b => ({
+      label: b.textContent.trim(),
+      display: getComputedStyle(b).display,
+      pointerEvents: getComputedStyle(b).pointerEvents,
+    }));
+    return {
+      screen: nav.dataset.screen || '',
+      display: style.display,
+      pointerEvents: style.pointerEvents,
+      labels: buttons.map(b => b.label),
+      buttons,
+    };
+  });
+}
+
+async function waitA11yScreen(page, screen, timeout = 10000) {
+  const t0 = Date.now();
+  let last = null;
+  while (Date.now() - t0 < timeout) {
+    last = await getA11yState(page);
+    if (last && last.screen === screen && last.labels.length > 0) return last;
+    await sleep(50);
+  }
+  throw new Error(`timed out waiting for a11y screen "${screen}", last: ${JSON.stringify(last)}`);
+}
+
+async function activateA11yButton(page, label) {
+  const ok = await page.evaluate((want) => {
+    const nav = document.getElementById('a11y-controls');
+    const btn = [...nav.querySelectorAll('button')].find(b => b.textContent.trim() === want);
+    if (!btn) return false;
+    btn.focus();
+    btn.click();
+    return true;
+  }, label);
+  if (!ok) throw new Error(`hidden a11y button "${label}" not found`);
+}
+
+async function assertAxeClean(page, label) {
+  // meta-viewport zoom lock is intentional for a touch game canvas.
+  const res = await new AxeBuilder({ page }).disableRules(['meta-viewport']).analyze();
+  if (res.violations.length > 0) {
+    const detail = res.violations.map(v => `${v.id} (${v.impact}): ${v.nodes.map(n => n.html).join(' | ')}`).join('\n  ');
+    throw new Error(`[${label}] axe violations:\n  ${detail}`);
+  }
+}
+
+async function a11yTest(browser) {
+  const vp = VIEWPORTS[4];
+
+  // 1. Axe checks on loading screen and error card in both light and dark modes.
+  for (const scheme of ['light', 'dark']) {
+    const { context, page, game } = await newGame(browser, vp, scheme, `axe-load-${scheme}`, { delayWasm: 4000 });
+    await page.goto(`${BASE}/?debug=1`);
+    await sleep(500);
+    await assertAxeClean(page, `loading-${scheme}`);
+    await game.waitFor(e => e.ev === 'state' && e.screen === 'title', 'title');
+    await sleep(600);
+    await assertAxeClean(page, `game-${scheme}`);
+    game.assertClean();
+    await context.close();
+    console.log(`axe ok: loading + game (${scheme})`);
+
+    // Error card (404 wasm) contrast and landmark/tabindex checks.
+    const errCtx = await browser.newContext({ viewport: { width: vp.width, height: vp.height }, colorScheme: scheme });
+    const errPage = await errCtx.newPage();
+    await errPage.route('**/*.wasm', route => route.fulfill({ status: 404, body: 'Not found' }));
+    await errPage.goto(`${BASE}/`);
+    await errPage.locator('#err .btn').waitFor({ state: 'visible', timeout: 10000 });
+    await assertAxeClean(errPage, `error-card-${scheme}`);
+    await errCtx.close();
+    console.log(`axe ok: error-card (${scheme})`);
+  }
+
+  // 2. Canvas aria-label + visually hidden buttons across title/map/level/pause/result.
+  const { context, page, game } = await newGame(browser, vp, 'dark', 'a11y-flow');
+  await page.goto(`${BASE}/?debug=1`);
+  await game.waitFor(e => e.ev === 'state' && e.screen === 'title', 'title');
+
+  const canvasInfo = await page.evaluate(() => {
+    const c = document.getElementById('glcanvas');
+    return {
+      role: c?.getAttribute('role'),
+      ariaLabel: c?.getAttribute('aria-label') || '',
+      tabIndex: c?.getAttribute('tabindex'),
+    };
+  });
+  if (canvasInfo.role !== 'application') throw new Error(`expected canvas role="application", got ${JSON.stringify(canvasInfo)}`);
+  if (canvasInfo.tabIndex !== '0') throw new Error(`expected canvas tabindex="0", got ${JSON.stringify(canvasInfo)}`);
+  for (const kw of ['beam', 'P', 'M', 'R']) {
+    if (!canvasInfo.ariaLabel.includes(kw)) {
+      throw new Error(`canvas aria-label missing "${kw}": ${canvasInfo.ariaLabel}`);
+    }
+  }
+
+  // Title screen hidden controls.
+  const titleA11y = await waitA11yScreen(page, 'title');
+  if (titleA11y.display === 'none') throw new Error('a11y layer must not use display:none');
+  if (titleA11y.pointerEvents !== 'none') throw new Error('a11y layer must set pointer-events:none');
+  if (!titleA11y.labels.includes('Play') || !titleA11y.labels.some(l => l.startsWith('Daily Storm')) || !titleA11y.labels.some(l => l.startsWith('Sound:'))) {
+    throw new Error(`unexpected title a11y labels: ${JSON.stringify(titleA11y.labels)}`);
+  }
+
+  // Activate hidden Play button on title -> opens map.
+  let m = game.mark();
+  await activateA11yButton(page, 'Play');
+  await game.next(e => e.ev === 'state' && e.screen === 'map', 'map via a11y Play', 10000, m);
+  const mapA11y = await waitA11yScreen(page, 'map');
+  for (const want of ['Play', 'Play level 1']) {
+    if (!mapA11y.labels.includes(want)) throw new Error(`map a11y missing "${want}": ${JSON.stringify(mapA11y.labels)}`);
+  }
+  if (!mapA11y.labels.some(l => l.startsWith('Daily Storm')) || !mapA11y.labels.some(l => l.startsWith('Sound:'))) {
+    throw new Error(`map a11y missing Daily Storm / Sound: ${JSON.stringify(mapA11y.labels)}`);
+  }
+
+  // Activate hidden "Play level 1" -> enters level 1.
+  m = game.mark();
+  await activateA11yButton(page, 'Play level 1');
+  await game.next(e => e.ev === 'state' && e.screen === 'level' && e.level === 1, 'level 1 via a11y', 10000, m);
+  const levelA11y = await waitA11yScreen(page, 'level');
+  if (!levelA11y.labels.includes('Pause') || !levelA11y.labels.some(l => l.startsWith('Sound:'))) {
+    throw new Error(`level a11y unexpected: ${JSON.stringify(levelA11y.labels)}`);
+  }
+
+  // Activate hidden "Pause" button -> verify real pause in debug telemetry.
+  m = game.mark();
+  await activateA11yButton(page, 'Pause');
+  await game.next(e => e.ev === 'pause' && e.paused === true, 'pause via a11y', 10000, m);
+  const pauseA11y = await waitA11yScreen(page, 'pause');
+  for (const want of ['Resume', 'Retry', 'Map', 'Sound: on']) {
+    if (!pauseA11y.labels.includes(want)) throw new Error(`pause a11y missing "${want}": ${JSON.stringify(pauseA11y.labels)}`);
+  }
+
+  // Toggle sound via hidden button and verify label updates.
+  await activateA11yButton(page, 'Sound: on');
+  await sleep(150);
+  const mutedA11y = await getA11yState(page);
+  if (!mutedA11y.labels.includes('Sound: off')) throw new Error(`expected Sound: off after toggle, got ${JSON.stringify(mutedA11y.labels)}`);
+  await activateA11yButton(page, 'Sound: off');
+  await sleep(150);
+
+  // Resume via hidden button -> verify unpaused in telemetry.
+  m = game.mark();
+  await activateA11yButton(page, 'Resume');
+  await game.next(e => e.ev === 'pause' && e.paused === false, 'resume via a11y', 10000, m);
+  await waitA11yScreen(page, 'level');
+
+  // Win level 1 to check campaign result screen hidden buttons (Retry, Map, Next).
+  let done = null;
+  game.next(e => e.ev === 'win' || e.ev === 'lose', 'level 1 finish', 150000, m).then(e => { done = e; }).catch(() => {});
+  await steer(game, vp, 150000, () => done);
+  if (!done || done.ev !== 'win') throw new Error(`expected level 1 win in a11yTest, got ${JSON.stringify(done)}`);
+  const resultA11y = await waitA11yScreen(page, 'result');
+  for (const want of ['Retry', 'Map', 'Next']) {
+    if (!resultA11y.labels.includes(want)) throw new Error(`result a11y missing "${want}": ${JSON.stringify(resultA11y.labels)}`);
+  }
+  const liveText = await page.locator('#live').textContent();
+  if (!liveText || !liveText.includes('Harbor safe')) {
+    throw new Error(`expected aria-live win announcement, got ${JSON.stringify(liveText)}`);
+  }
+
+  // Return to map via hidden Map button and verify "Play level 2" is now exposed.
+  m = game.mark();
+  await activateA11yButton(page, 'Map');
+  await game.next(e => e.ev === 'state' && e.screen === 'map', 'map after win via a11y', 10000, m);
+  const map2A11y = await waitA11yScreen(page, 'map');
+  if (!map2A11y.labels.includes('Play level 2')) {
+    throw new Error(`expected "Play level 2" on unlocked map, got ${JSON.stringify(map2A11y.labels)}`);
+  }
+
+  game.assertClean();
+  await context.close();
+  console.log('a11y flow ok: canvas + title/map/level/pause/result + live region');
+}
+
 // -------------------------------------------------------------------- main
 
 const browser = await launch();
 let failed = false;
 try {
+  if (MODE === 'all' || MODE === 'a11y') await a11yTest(browser);
   if (MODE === 'all' || MODE === 'session') {
     await firstSession(browser, VIEWPORTS[0]);
     await firstSession(browser, VIEWPORTS[4]);

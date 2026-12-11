@@ -24,6 +24,22 @@ const MUTE_KEY: &str = "pettu-lighthouse-muted";
 /// World rect that must always be visible during play.
 const FOCUS: Rect = Rect { x: -4.0, y: -4.0, w: levels::CORE + 8.0, h: levels::CORE + 8.0 };
 
+// Accessibility action codes shared with JS via `pettu_sync` / `pettu_action`.
+const ACT_START: i32 = 1;
+const ACT_PLAY: i32 = 2;
+const ACT_DAILY: i32 = 3;
+const ACT_PAUSE: i32 = 4;
+const ACT_RESUME: i32 = 5;
+const ACT_MUTE: i32 = 6;
+const ACT_RETRY: i32 = 7;
+const ACT_MAP: i32 = 8;
+const ACT_NEXT: i32 = 9;
+const ACT_SHARE: i32 = 10;
+
+fn campaign_is_new_best(won: bool, saved: usize, stars: u8, prev_stars: u8) -> bool {
+    won && saved > 0 && stars > prev_stars
+}
+
 fn window_conf() -> Conf {
     Conf {
         window_title: "Pettu Lighthouse".to_string(),
@@ -94,10 +110,11 @@ struct Play {
     end_t: f32,
     result_logged: bool,
     new_best: bool,
+    first_play: bool,
 }
 
 impl Play {
-    fn new_campaign(n: usize) -> Self {
+    fn new_campaign(n: usize, first_play: bool) -> Self {
         Play {
             world: World::new(level(n)),
             fx: Effects::default(),
@@ -112,10 +129,11 @@ impl Play {
             end_t: 0.0,
             result_logged: false,
             new_best: false,
+            first_play,
         }
     }
 
-    fn new_daily(date: &str) -> Self {
+    fn new_daily(date: &str, first_play: bool) -> Self {
         let dl = daily::daily_level(date);
         Play {
             world: World::new(dl.level),
@@ -131,6 +149,7 @@ impl Play {
             end_t: 0.0,
             result_logged: false,
             new_best: false,
+            first_play,
         }
     }
 
@@ -177,6 +196,8 @@ struct App {
     ui: Ui,
     events: Vec<SimEvent>,
     ui_sig: String,
+    a11y_sig: String,
+    a11y_announce: Option<String>,
 }
 
 fn dlog(debug: bool, json: &str) {
@@ -241,7 +262,13 @@ impl App {
             }),
             events: Vec::new(),
             ui_sig: String::new(),
+            a11y_sig: String::new(),
+            a11y_announce: None,
         }
+    }
+
+    fn is_first_play(&self) -> bool {
+        self.progress.stars.iter().all(|&s| s == 0) && self.daily_best.is_none()
     }
 
     fn set_screen(&mut self, s: Screen) {
@@ -270,7 +297,7 @@ impl App {
     }
 
     fn daily_button_label(&self) -> String {
-        if let Some(best) = &self.daily_best {
+        if let Some(best) = self.daily_best.as_ref().filter(|b| b.saved > 0) {
             format!("Daily Storm · {} · {}/{}", self.daily_date, best.saved, best.total)
         } else {
             format!("Daily Storm · {}", self.daily_date)
@@ -326,15 +353,18 @@ impl App {
     }
 
     fn start_level(&mut self, n: usize) {
-        self.play = Some(Play::new_campaign(n));
+        let p = Play::new_campaign(n, self.is_first_play());
+        let msg = format!("Level {}: {}. {}", n, p.world.level.name, p.world.level.intro);
+        self.play = Some(p);
         self.map_sel = n;
         self.pointer_aim = false;
         self.audio.play(Sfx::Click);
+        self.a11y_announce = Some(msg);
         self.set_screen(Screen::Level);
     }
 
     fn start_daily(&mut self) {
-        let p = Play::new_daily(&self.daily_date);
+        let p = Play::new_daily(&self.daily_date, self.is_first_play());
         if let PlayMode::Daily { date, seed, hash } = &p.mode {
             dlog(
                 self.debug,
@@ -345,10 +375,24 @@ impl App {
                 ),
             );
         }
+        let msg = format!("Daily Storm {}. {}", self.daily_date, p.world.level.intro);
         self.play = Some(p);
         self.pointer_aim = false;
         self.audio.play(Sfx::Click);
+        self.a11y_announce = Some(msg);
         self.set_screen(Screen::Level);
+    }
+
+    fn trigger_daily_share(&mut self, p: &Play) {
+        if let PlayMode::Daily { date, .. } = &p.mode {
+            let won = p.world.outcome == Outcome::Won;
+            let stars = if won { p.world.stars() } else { 0 };
+            let results = daily::boat_results(&p.world);
+            let txt = daily::share_text(date, &results, won, stars, p.world.time);
+            platform::share(&txt);
+            self.audio.play(Sfx::Click);
+            dlog(self.debug, &format!(r#"{{"ev":"share","text":"{}"}}"#, json_escape(&txt)));
+        }
     }
 
     fn toggle_mute(&mut self) {
@@ -356,6 +400,166 @@ impl App {
         self.audio.set_muted(m);
         platform::store_set(MUTE_KEY, if m { "1" } else { "0" });
         self.audio.play(Sfx::Click);
+    }
+
+    fn apply_a11y_actions(&mut self) {
+        for (code, arg) in platform::take_actions() {
+            match code {
+                ACT_MUTE => self.toggle_mute(),
+                ACT_START if self.screen == Screen::Title => {
+                    self.audio.start();
+                    if self.jump_daily {
+                        self.jump_daily = false;
+                        self.start_daily();
+                    } else if let Some(n) = self.jump.take() {
+                        self.start_level(n);
+                    } else {
+                        self.audio.play(Sfx::Click);
+                        self.map_sel = self.progress.unlocked();
+                        self.set_screen(Screen::Map);
+                    }
+                }
+                ACT_DAILY if matches!(self.screen, Screen::Title | Screen::Map) => {
+                    self.audio.start();
+                    self.jump_daily = false;
+                    self.start_daily();
+                }
+                ACT_PLAY if self.screen == Screen::Map => {
+                    let unlocked = self.progress.unlocked();
+                    let target = if arg > 0 && (arg as usize) <= unlocked { arg as usize } else { self.map_sel };
+                    self.start_level(target);
+                }
+                ACT_PAUSE if self.screen == Screen::Level => {
+                    if let Some(p) = self.play.as_mut() {
+                        if p.world.outcome == Outcome::Playing && !p.paused {
+                            p.paused = true;
+                            self.audio.play(Sfx::Click);
+                            self.a11y_announce = Some("Game paused.".to_string());
+                            dlog(self.debug, r#"{"ev":"pause","paused":true}"#);
+                        }
+                    }
+                }
+                ACT_RESUME if self.screen == Screen::Level => {
+                    if let Some(p) = self.play.as_mut() {
+                        if p.paused {
+                            p.paused = false;
+                            self.audio.play(Sfx::Click);
+                            self.a11y_announce = Some("Game resumed.".to_string());
+                            dlog(self.debug, r#"{"ev":"pause","paused":false}"#);
+                        }
+                    }
+                }
+                ACT_RETRY if self.screen == Screen::Level => {
+                    if let Some(mode) = self.play.as_ref().map(|p| p.mode.clone()) {
+                        match mode {
+                            PlayMode::Campaign(n) => self.start_level(n),
+                            PlayMode::Daily { .. } => self.start_daily(),
+                        }
+                    }
+                }
+                ACT_MAP if self.screen == Screen::Level => {
+                    self.audio.play(Sfx::Click);
+                    self.map_sel = self.progress.unlocked();
+                    self.set_screen(Screen::Map);
+                }
+                ACT_NEXT if self.screen == Screen::Level => {
+                    if let Some(p) = self.play.as_ref() {
+                        if let PlayMode::Campaign(n) = p.mode {
+                            if p.world.outcome == Outcome::Won && n < LEVEL_COUNT {
+                                self.start_level((n + 1).min(LEVEL_COUNT));
+                            }
+                        }
+                    }
+                }
+                ACT_SHARE if self.screen == Screen::Level => {
+                    if let Some(p) = self.play.take() {
+                        if p.world.outcome != Outcome::Playing {
+                            self.trigger_daily_share(&p);
+                        }
+                        self.play = Some(p);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn sync_a11y(&mut self) {
+        let snd = if self.audio.muted { "Sound: off" } else { "Sound: on" };
+        let (screen_name, buttons): (&str, Vec<(String, i32, i32)>) = match self.screen {
+            Screen::Title => (
+                "title",
+                vec![
+                    ("Play".to_string(), ACT_START, 0),
+                    (self.daily_button_label(), ACT_DAILY, 0),
+                    (snd.to_string(), ACT_MUTE, 0),
+                ],
+            ),
+            Screen::Map => {
+                let mut btns = vec![("Play".to_string(), ACT_PLAY, 0)];
+                let unlocked = self.progress.unlocked();
+                for num in 1..=unlocked {
+                    btns.push((format!("Play level {num}"), ACT_PLAY, num as i32));
+                }
+                btns.push((self.daily_button_label(), ACT_DAILY, 0));
+                btns.push((snd.to_string(), ACT_MUTE, 0));
+                ("map", btns)
+            }
+            Screen::Level => match self.play.as_ref() {
+                Some(p) if p.paused => (
+                    "pause",
+                    vec![
+                        ("Resume".to_string(), ACT_RESUME, 0),
+                        ("Retry".to_string(), ACT_RETRY, 0),
+                        ("Map".to_string(), ACT_MAP, 0),
+                        (snd.to_string(), ACT_MUTE, 0),
+                    ],
+                ),
+                Some(p) if p.world.outcome != Outcome::Playing && p.end_t > 1.4 => {
+                    let mut btns = Vec::new();
+                    match p.mode {
+                        PlayMode::Daily { .. } => {
+                            btns.push(("Share".to_string(), ACT_SHARE, 0));
+                            btns.push(("Retry".to_string(), ACT_RETRY, 0));
+                            btns.push(("Map".to_string(), ACT_MAP, 0));
+                        }
+                        PlayMode::Campaign(level_no) => {
+                            btns.push(("Retry".to_string(), ACT_RETRY, 0));
+                            btns.push(("Map".to_string(), ACT_MAP, 0));
+                            if p.world.outcome == Outcome::Won && level_no < LEVEL_COUNT {
+                                btns.push(("Next".to_string(), ACT_NEXT, 0));
+                            }
+                        }
+                    }
+                    btns.push((snd.to_string(), ACT_MUTE, 0));
+                    ("result", btns)
+                }
+                _ => (
+                    "level",
+                    vec![
+                        ("Pause".to_string(), ACT_PAUSE, 0),
+                        (snd.to_string(), ACT_MUTE, 0),
+                    ],
+                ),
+            },
+        };
+
+        let btns_json: Vec<String> = buttons
+            .iter()
+            .map(|(label, code, arg)| {
+                format!(r#"{{"label":"{}","code":{code},"arg":{arg}}}"#, json_escape(label))
+            })
+            .collect();
+        let sig = format!(r#""screen":"{screen_name}","buttons":[{}]"#, btns_json.join(","));
+        let announce = self.a11y_announce.take();
+        if sig != self.a11y_sig || announce.is_some() {
+            self.a11y_sig = sig.clone();
+            let extra = match announce {
+                Some(msg) => format!(r#","announce":"{}""#, json_escape(&msg)),
+                None => String::new(),
+            };
+            platform::sync(&format!("{{{sig}{extra}}}"));
+        }
     }
 
     fn hud_h(&self) -> f32 {
@@ -389,6 +593,7 @@ impl App {
         };
 
         self.ui.buttons.clear();
+        self.apply_a11y_actions();
         clear_background(Color::new(0.016, 0.03, 0.068, 1.0));
         match self.screen {
             Screen::Title => self.title(dt, sw, sh),
@@ -410,6 +615,7 @@ impl App {
             platform::ready();
             self.set_screen(Screen::Title);
         }
+        self.sync_a11y();
     }
 
     // ------------------------------------------------------------- title
@@ -715,15 +921,23 @@ impl App {
             match &p.mode {
                 PlayMode::Campaign(n) => {
                     if won {
-                        if stars > self.progress.stars[n - 1] {
+                        if campaign_is_new_best(won, p.world.saved, stars, self.progress.stars[n - 1]) {
                             p.new_best = true;
                             self.progress.stars[n - 1] = stars;
                             self.progress.save();
                         }
                         self.audio.play(Sfx::Win);
+                        self.a11y_announce = Some(format!(
+                            "Harbor safe! Saved {}, wrecks {}, {} stars.",
+                            p.world.saved, p.world.wrecks, stars
+                        ));
                         dlog(self.debug, &format!(r#"{{"ev":"win","level":{n},"stars":{stars},"saved":{},"wrecks":{}}}"#, p.world.saved, p.world.wrecks));
                     } else {
                         self.audio.play(Sfx::Lose);
+                        self.a11y_announce = Some(format!(
+                            "Lost to the rocks. Wrecks {} of {} allowed.",
+                            p.world.wrecks, p.world.level.allowed_wrecks
+                        ));
                         dlog(self.debug, &format!(r#"{{"ev":"lose","level":{n},"saved":{},"wrecks":{}}}"#, p.world.saved, p.world.wrecks));
                     }
                 }
@@ -735,12 +949,17 @@ impl App {
                         stars,
                         secs: p.world.time.round() as u32,
                     };
-                    if self.daily_best.as_ref().is_none_or(|prev| cand.is_better_than(prev)) {
+                    if cand.qualifies_as_new_best(self.daily_best.as_ref()) {
                         p.new_best = true;
                         cand.save();
                         self.daily_best = Some(cand);
                     }
                     self.audio.play(if won { Sfx::Win } else { Sfx::Lose });
+                    self.a11y_announce = Some(if won {
+                        format!("Daily Storm safe! {} of {} saved, {} stars.", p.world.saved, p.world.total_boats(), stars)
+                    } else {
+                        format!("Lost in the storm. {} of {} saved.", p.world.saved, p.world.total_boats())
+                    });
                     let ev_name = if won { "win" } else { "lose" };
                     dlog(
                         self.debug,
@@ -803,6 +1022,7 @@ impl App {
             v.offset += vec2((self.time * 71.0).sin() * s, (self.time * 53.0).cos() * s);
         }
         draw_world(&mut self.renderer, &p.world, &p.fx, &v, self.time, true, 1.0);
+        let first_play = p.first_play;
         let u = &mut self.ui;
         for pop in &p.pops {
             let s = v.to_screen(pop.at) - vec2(0.0, 14.0 * k + pop.t * 26.0);
@@ -867,17 +1087,34 @@ impl App {
         let wl = if strength <= 0.01 { "calm" } else if strength < 0.5 { "wind" } else { "gale" };
         let wind_col = Color::new(0.65, 0.85, 1.0, 1.0);
         if side {
-            // Three stacked cells between the buttons: icon above, value below.
+            // Three stacked cells between the buttons: icon above, value below (and short label on first play).
             let top = pause_r.bottom() + 6.0;
             let cell = (mute_r.y - 6.0 - top) / 3.0;
             let cx = hud / 2.0;
             let ts = (16.0 * k).min(hud * 0.30).min(cell * 0.28);
+            let lbl_max_w = (hud - 8.0).max(20.0);
+            let lbl_sz = |s: &str| -> f32 {
+                let aspect = (u.text_size(s, 10.0).x / 10.0).max(0.5);
+                (10.5 * k).min(lbl_max_w / aspect).min(cell * 0.16)
+            };
             let c0 = top + cell * 0.5;
-            ui::icon_boat(cx, c0 - ts * 0.7, ts * 1.3, saved_col);
-            u.text(&saved_txt, cx, c0 + ts * 0.6, ts, saved_col, Align::Center);
+            if first_play {
+                ui::icon_boat(cx, c0 - ts * 1.0, ts * 1.25, saved_col);
+                u.text(&saved_txt, cx, c0 + ts * 0.15, ts * 0.92, saved_col, Align::Center);
+                u.text("saved", cx, c0 + ts * 1.15, lbl_sz("saved"), INK_DIM, Align::Center);
+            } else {
+                ui::icon_boat(cx, c0 - ts * 0.7, ts * 1.3, saved_col);
+                u.text(&saved_txt, cx, c0 + ts * 0.6, ts, saved_col, Align::Center);
+            }
             let c1 = top + cell * 1.5;
-            ui::icon_wreck(cx, c1 - ts * 0.7, ts, RED);
-            u.text(&wreck_txt, cx, c1 + ts * 0.6, ts, wcol, Align::Center);
+            if first_play {
+                ui::icon_wreck(cx, c1 - ts * 1.0, ts * 0.95, RED);
+                u.text(&wreck_txt, cx, c1 + ts * 0.15, ts * 0.92, wcol, Align::Center);
+                u.text("wrecks", cx, c1 + ts * 1.15, lbl_sz("wrecks"), INK_DIM, Align::Center);
+            } else {
+                ui::icon_wreck(cx, c1 - ts * 0.7, ts, RED);
+                u.text(&wreck_txt, cx, c1 + ts * 0.6, ts, wcol, Align::Center);
+            }
             let c2 = top + cell * 2.5;
             ui::icon_wind(cx, c2 - ts * 0.7, ts * 1.4, wind, strength, wind_col);
             u.text(wl, cx, c2 + ts * 0.6, ts * 0.8, INK_DIM, Align::Center);
@@ -889,14 +1126,35 @@ impl App {
             let ts = (18.0 * k).min(slot * 0.30);
             let cy = hud / 2.0;
             let x0 = start + slot * 0.5;
-            ui::icon_boat(x0 - slot * 0.26, cy, ts * 1.15, saved_col);
-            u.text(&saved_txt, x0 - slot * 0.04, cy, ts, saved_col, Align::Left);
             let x1 = start + slot * 1.5;
-            ui::icon_wreck(x1 - slot * 0.24, cy, ts, RED);
-            u.text(&wreck_txt, x1 - slot * 0.04, cy, ts, wcol, Align::Left);
             let x2 = start + slot * 2.5;
-            ui::icon_wind(x2 - slot * 0.20, cy, ts * 1.35, wind, strength, wind_col);
-            u.text(wl, x2, cy, ts * 0.8, INK_DIM, Align::Left);
+            if first_play {
+                let top_y = hud * 0.34;
+                let bot_y = hud * 0.76;
+                let num_s = (ts * 0.90).min(hud * 0.32);
+                let lbl_max_w = (slot - 8.0).max(24.0);
+                let lbl_sz = |s: &str| -> f32 {
+                    let aspect = (u.text_size(s, 10.0).x / 10.0).max(0.5);
+                    (11.0 * k).min(lbl_max_w / aspect)
+                };
+                ui::icon_boat(x0 - slot * 0.24, top_y, num_s * 1.15, saved_col);
+                u.text(&saved_txt, x0 - slot * 0.04, top_y, num_s, saved_col, Align::Left);
+                u.text("saved", x0, bot_y, lbl_sz("saved"), INK_DIM, Align::Center);
+
+                ui::icon_wreck(x1 - slot * 0.22, top_y, num_s * 0.95, RED);
+                u.text(&wreck_txt, x1 - slot * 0.04, top_y, num_s, wcol, Align::Left);
+                u.text("wrecks", x1, bot_y, lbl_sz("wrecks"), INK_DIM, Align::Center);
+
+                ui::icon_wind(x2 - slot * 0.20, cy, ts * 1.35, wind, strength, wind_col);
+                u.text(wl, x2, cy, ts * 0.8, INK_DIM, Align::Left);
+            } else {
+                ui::icon_boat(x0 - slot * 0.26, cy, ts * 1.15, saved_col);
+                u.text(&saved_txt, x0 - slot * 0.04, cy, ts, saved_col, Align::Left);
+                ui::icon_wreck(x1 - slot * 0.24, cy, ts, RED);
+                u.text(&wreck_txt, x1 - slot * 0.04, cy, ts, wcol, Align::Left);
+                ui::icon_wind(x2 - slot * 0.20, cy, ts * 1.35, wind, strength, wind_col);
+                u.text(wl, x2, cy, ts * 0.8, INK_DIM, Align::Left);
+            }
         }
 
         // ---- pause / result overlays
@@ -905,6 +1163,7 @@ impl App {
             && p.world.outcome == Outcome::Playing {
                 p.paused = !p.paused;
                 self.audio.play(Sfx::Click);
+                self.a11y_announce = Some(if p.paused { "Game paused." } else { "Game resumed." }.to_string());
                 dlog(self.debug, &format!(r#"{{"ev":"pause","paused":{}}}"#, p.paused));
             }
         if mute_clicked || is_key_pressed(KeyCode::M) {
@@ -984,11 +1243,11 @@ impl App {
                         }
                     }
 
-                    let line = format!(
-                        "{}/{} saved{}",
+                    let line = daily::result_summary(
                         p.world.saved,
                         p.world.total_boats(),
-                        if p.new_best { " · new best" } else { "" }
+                        p.new_best,
+                        self.daily_best.as_ref(),
                     );
                     let s1 = (15.0 * k).min((pw - 24.0) / (u.text_size(&line, 10.0).x / 10.0).max(1.0));
                     u.text(&line, cx, r.y + ph * 0.66, s1, INK, Align::Center);
@@ -1021,7 +1280,12 @@ impl App {
                     if won {
                         u.text_shadow("Harbor safe!", cx, r.y + 30.0 * k, 26.0 * k, GOLD, Align::Center);
                         ui::stars_row(cx, r.y + 74.0 * k, 16.0 * k, p.world.stars());
-                        let line = format!("Saved {} · wrecks {}{}", p.world.saved, p.world.wrecks, if p.new_best { " · new best" } else { "" });
+                        let line = format!(
+                            "Saved {} · wrecks {}{}",
+                            p.world.saved,
+                            p.world.wrecks,
+                            if p.new_best && p.world.saved > 0 { " · new best" } else { "" }
+                        );
                         let s = (15.0 * k).min((pw - 20.0) / (u.text_size(&line, 10.0).x / 10.0));
                         u.text(&line, cx, r.y + 112.0 * k, s, INK, Align::Center);
                         if level_no == LEVEL_COUNT {
@@ -1061,15 +1325,7 @@ impl App {
 
         let mode = p.mode.clone();
         if action == Some("share") {
-            if let PlayMode::Daily { date, .. } = &mode {
-                let won = p.world.outcome == Outcome::Won;
-                let stars = if won { p.world.stars() } else { 0 };
-                let results = daily::boat_results(&p.world);
-                let txt = daily::share_text(date, &results, won, stars, p.world.time);
-                platform::share(&txt);
-                self.audio.play(Sfx::Click);
-                dlog(self.debug, &format!(r#"{{"ev":"share","text":"{}"}}"#, json_escape(&txt)));
-            }
+            self.trigger_daily_share(&p);
         }
         self.play = Some(p);
         match action {
@@ -1078,6 +1334,7 @@ impl App {
                     p.paused = false;
                 }
                 self.audio.play(Sfx::Click);
+                self.a11y_announce = Some("Game resumed.".to_string());
                 dlog(self.debug, r#"{"ev":"pause","paused":false}"#);
             }
             Some("retry") => match mode {
@@ -1220,5 +1477,19 @@ async fn main() {
     loop {
         app.frame();
         next_frame().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn campaign_new_best_never_triggers_with_zero_saved() {
+        assert!(!campaign_is_new_best(true, 0, 3, 0));
+        assert!(!campaign_is_new_best(false, 5, 3, 0));
+        assert!(!campaign_is_new_best(true, 5, 2, 2));
+        assert!(campaign_is_new_best(true, 2, 3, 0));
+        assert!(campaign_is_new_best(true, 2, 3, 2));
     }
 }
