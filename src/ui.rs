@@ -41,7 +41,10 @@ pub struct Ui {
     pub p: Pointer,
     /// Fixed set of font sizes warmed once before any text is drawn so
     /// macroquad's glyph atlas never resizes or deletes its texture mid-run.
-    warmed: bool,
+    /// (logical font_size passed to macroquad, device px size it caches at),
+    /// built for the DPI the fonts were warmed at.
+    warmed: Vec<(u16, u16)>,
+    warmed_dpi: f32,
     /// Buttons laid out this frame (id, rect) — exported in debug mode.
     pub buttons: Vec<(String, Rect)>,
 }
@@ -52,43 +55,63 @@ const FONT_SIZES: [u16; 4] = [16, 24, 36, 56];
 
 impl Ui {
     pub fn new(p: Pointer) -> Ui {
-        Ui { dpi: 1.0, k: 1.0, p, warmed: false, buttons: Vec::new() }
+        Ui { dpi: 1.0, k: 1.0, p, warmed: Vec::new(), warmed_dpi: 0.0, buttons: Vec::new() }
     }
 
     /// Pre-rasterise the fixed glyph sizes once at startup before any text is
-    /// drawn. Growing macroquad's glyph atlas mid-session deletes its old GL
-    /// texture, which causes WebGL `glBindTexture` errors on already-queued
-    /// batches.
+    /// drawn. macroquad caches glyphs at `ceil(font_size * dpi)` device px, so
+    /// we pick logical sizes whose device size we warm here; growing the
+    /// glyph atlas mid-session deletes its GL texture while batches may still
+    /// reference it (WebGL `glBindTexture` errors on high-DPR tablets).
     pub fn warm_fonts(&mut self) {
-        if self.warmed {
+        if !self.warmed.is_empty() && (self.warmed_dpi - self.dpi).abs() < 0.01 {
             return;
         }
-        self.warmed = true;
+        self.warmed_dpi = self.dpi;
         let chars: Vec<char> = GLYPHS.chars().collect();
         let font = get_default_font();
-        for fs in FONT_SIZES {
-            font.populate_font_cache(&chars, fs);
+        let mut list = Vec::new();
+        for target in FONT_SIZES {
+            let logical = ((target as f32 / self.dpi).round() as u16).max(1);
+            let device = (logical as f32 * self.dpi).ceil() as u16;
+            if !list.iter().any(|&(_, d)| d == device) {
+                font.populate_font_cache(&chars, device);
+                list.push((logical, device));
+            }
         }
+        self.warmed = list;
     }
 
-    /// Pick the nearest pre-warmed font size and compute the crisp draw scale.
+    /// Pick the nearest pre-warmed size: (logical font_size, draw scale).
     fn font_px(&self, size: f32) -> (u16, f32) {
         let want = (size * self.dpi).max(6.0);
-        let fs = FONT_SIZES
-            .into_iter()
-            .min_by(|&a, &b| (a as f32 - want).abs().partial_cmp(&(b as f32 - want).abs()).unwrap())
-            .unwrap_or(24);
-        (fs, want / fs as f32 / self.dpi)
+        let &(logical, device) = self
+            .warmed
+            .iter()
+            .min_by(|a, b| (a.1 as f32 - want).abs().partial_cmp(&(b.1 as f32 - want).abs()).unwrap())
+            .unwrap_or(&(24, 24));
+        (logical, want / device as f32)
+    }
+
+    /// Replace characters that aren't pre-warmed so the atlas never grows.
+    fn safe(s: &str) -> std::borrow::Cow<'_, str> {
+        if s.chars().all(|c| GLYPHS.contains(c)) {
+            std::borrow::Cow::Borrowed(s)
+        } else {
+            std::borrow::Cow::Owned(s.chars().map(|c| if GLYPHS.contains(c) { c } else { '?' }).collect())
+        }
     }
 
     pub fn text_size(&self, s: &str, size: f32) -> Vec2 {
         let (fs, scale) = self.font_px(size);
-        let d = measure_text(s, None, fs, scale);
+        let d = measure_text(Self::safe(s).as_ref(), None, fs, scale);
         vec2(d.width, size)
     }
 
     /// Draw text with its vertical centre at `cy`.
     pub fn text(&self, s: &str, x: f32, cy: f32, size: f32, color: Color, align: Align) {
+        let s = Self::safe(s);
+        let s = s.as_ref();
         let (fs, scale) = self.font_px(size);
         let d = measure_text(s, None, fs, scale);
         let x = match align {
@@ -268,24 +291,4 @@ pub fn stars_row(cx: f32, cy: f32, r: f32, got: u8) {
         let c = if (i as u8) < got { GOLD } else { Color::new(0.25, 0.28, 0.35, 1.0) };
         icon_star(x, cy, r, c);
     }
-}
-
-/// Wind arrow pointing along `dir`, length scaled by strength (0..1).
-pub fn icon_wind(cx: f32, cy: f32, s: f32, dir: Vec2, strength: f32, c: Color) {
-    if strength <= 0.01 {
-        draw_circle_lines(cx, cy, s * 0.25, (s * 0.08).max(1.5), c);
-        return;
-    }
-    let d = dir.normalize_or_zero();
-    let len = s * (0.45 + 0.45 * strength.min(1.0));
-    let a = vec2(cx, cy) - d * len * 0.5;
-    let b = vec2(cx, cy) + d * len * 0.5;
-    let t = (s * 0.1).max(2.0);
-    draw_line(a.x, a.y, b.x, b.y, t, c);
-    let n = vec2(-d.y, d.x);
-    let h = s * 0.25;
-    draw_triangle(b + d * h * 0.6, b - d * h * 0.6 + n * h * 0.7, b - d * h * 0.6 - n * h * 0.7, c);
-    // Feathers on the tail.
-    let f = a + d * t;
-    draw_line(f.x, f.y, f.x - (d.x + n.x) * h * 0.6, f.y - (d.y + n.y) * h * 0.6, t * 0.7, c);
 }

@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Pettu Lighthouse</title>
-<meta name="description" content="Keep the lighthouse on Pettu island burning through a stormy archipelago night and guide the boats safely past the rocks. A tiny pixel-art browser game.">
+<meta name="description" content="Tap to guide fishing boats past fog-hidden rocks, ration your lamp oil and upgrade the keeper between nights. A tiny pixel-art browser game.">
 <meta name="color-scheme" content="light dark">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f0f6ff">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#080e1a">
 <meta property="og:title" content="Pettu Lighthouse">
-<meta property="og:description" content="Guide boats through a stormy archipelago night with your lighthouse beam.">
+<meta property="og:description" content="Tap to guide fishing boats past fog-hidden rocks and ration your lamp oil.">
 <meta property="og:type" content="website">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23050a16'/%3E%3Cpath d='M8 4 16 0v9z' fill='%23ffd166' opacity='.55'/%3E%3Crect x='6' y='5' width='4' height='9' fill='%23eee'/%3E%3Crect x='6' y='8' width='4' height='2' fill='%23c33'/%3E%3Crect x='6' y='3' width='4' height='2' fill='%23ffd166'/%3E%3Crect x='5' y='14' width='6' height='2' fill='%23777'/%3E%3C/svg%3E">
 <style>
@@ -115,7 +115,7 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
 </head>
 <body>
 <main id="wrap">
-  <canvas id="glcanvas" tabindex="0" role="application" aria-label="Pettu Lighthouse: guide boats past the rocks with your lighthouse beam. On touch screens aim the beam with the joystick in the bottom corner; with a mouse, move it to aim; or use A and D or Left and Right arrow keys. Press P to pause, M to toggle sound, and R to retry."></canvas>
+  <canvas id="glcanvas" tabindex="0" role="application" aria-label="Pettu Lighthouse: tap or click a boat to swing the lighthouse beam onto it and guide it home past fog-hidden rocks, or tap the sea to aim there. Keyboard: arrow keys cycle boats and the harbour, Enter or Space lights the selected one, Tab reaches the same targets as buttons. F toggles wide flood or narrow focus beam, O turns the lamp off to save oil, H sounds the foghorn, L parks the second lens, P pauses, M toggles sound."></canvas>
   <nav id="a11y-controls" class="a11y-layer" aria-label="Game controls"></nav>
   <div id="load">
     <div class="card">
@@ -164,6 +164,7 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
         btn.dataset.code = String(item.code);
         btn.dataset.arg = String(item.arg || 0);
         if (item.id) btn.dataset.id = item.id;
+        if (typeof item.pressed === "boolean") btn.setAttribute("aria-pressed", item.pressed ? "true" : "false");
         btn.addEventListener("click", function(){
           if (typeof wasm_exports !== "undefined" && wasm_exports && typeof wasm_exports.pettu_action === "function") {
             wasm_exports.pettu_action(item.code, item.arg || 0);
@@ -192,6 +193,16 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
   a11yEl.addEventListener("focusin", function(e){
     var b = e.target;
     if (b && b.dataset && b.dataset.code) reportFocus(+b.dataset.code, +(b.dataset.arg || 0));
+  });
+  // Arrow keys move between the hidden controls (roving), like Tab.
+  a11yEl.addEventListener("keydown", function(e){
+    var keys = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 };
+    if (!(e.key in keys)) return;
+    var list = Array.prototype.slice.call(a11yEl.querySelectorAll("button"));
+    var i = list.indexOf(document.activeElement);
+    if (i < 0 || !list.length) return;
+    e.preventDefault();
+    list[(i + keys[e.key] + list.length) % list.length].focus();
   });
   a11yEl.addEventListener("focusout", function(e){
     if (!a11yEl.contains(e.relatedTarget)) reportFocus(0, 0);
@@ -282,6 +293,9 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
   // Cap the device pixel ratio for performance on very dense screens.
   var realDpr = window.devicePixelRatio || 1;
   try { Object.defineProperty(window, "devicePixelRatio", { get: function(){ return Math.min(realDpr, 2); } }); } catch (e) {}
+
+  // v0.2.0 removed the touch joystick: clean up its old setting.
+  try { localStorage.removeItem("pettu-lighthouse-joystick-side"); } catch (e) {}
 
   var canvas = document.getElementById("glcanvas");
   canvas.addEventListener("pointerdown", function(){ canvas.focus(); });

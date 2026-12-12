@@ -5,8 +5,8 @@
 
 use macroquad::prelude::*;
 
-use crate::levels::{Level, HARBOR, LIGHTHOUSE};
-use crate::sim::{Boat, BoatState, World};
+use crate::nights::LIGHTHOUSE;
+use crate::sim::{Boat, BoatState, Fog, World, LENS_HALF, LENS_RANGE, MEMORY_TIME};
 
 /// Layout of the low-res world on the screen.
 #[derive(Clone, Copy, Debug)]
@@ -60,6 +60,8 @@ pub struct LightParams {
     pub dim: f32,
     /// 0 = full swell, 1 = mostly flat sea (map screen).
     pub calm: f32,
+    /// Parked second lens angle, if any.
+    pub lens: Option<f32>,
 }
 
 pub struct Renderer {
@@ -105,6 +107,7 @@ uniform vec4 Beam;   // angle, half width, range, glow radius
 uniform vec4 Env;    // time, flash, fog, dim
 uniform vec2 Wind;
 uniform float Calm;
+uniform vec4 Beam2;  // angle, half width, range, on
 
 float bayer2(vec2 a) { a = floor(a); return fract(dot(a, vec2(0.5, a.y * 0.75))); }
 float bayer4(vec2 a) { return bayer2(0.5 * a) * 0.25 + bayer2(a); }
@@ -137,8 +140,13 @@ void main() {
     float cone = (1.0 - smoothstep(edge * 0.55, edge * 1.06, da))
                * (1.0 - smoothstep(Beam.z * 0.6, Beam.z, dist))
                * smoothstep(1.0, 4.0, dist);
+    float da2 = abs(mod(ang - Beam2.x + 3.14159265, 6.2831853) - 3.14159265);
+    float edge2 = Beam2.y + 1.2 / max(dist, 1.0);
+    float cone2 = Beam2.w * (1.0 - smoothstep(edge2 * 0.55, edge2 * 1.06, da2))
+               * (1.0 - smoothstep(Beam2.z * 0.6, Beam2.z, dist))
+               * smoothstep(1.0, 4.0, dist);
     float glow = 1.0 - smoothstep(Beam.w * 0.35, Beam.w, dist);
-    float L = max(cone, glow * 0.85);
+    float L = max(max(cone, cone2 * 0.75), glow * 0.85);
     L = clamp(floor(L * 4.0 + b) / 4.0, 0.0, 1.0);
     float flash = Env.y;
     float Lf = max(L, flash);
@@ -151,11 +159,12 @@ void main() {
     vec3 c = mix(darkC, litC * tint, Lf);
 
     // Volumetric haze in the beam (rain / fog scatter).
-    float haze = cone * (1.0 - dist / Beam.z) * (0.16 + 0.20 * Env.z);
+    float haze = cone * (1.0 - dist / max(Beam.z, 1.0)) * (0.16 + 0.20 * Env.z);
     haze = floor(haze * 24.0 + b) / 24.0;
     c += vec3(1.0, 0.78, 0.36) * haze;
     // Warm wash inside the cone so the beam reads as lamplight.
-    c += vec3(0.34, 0.22, 0.04) * floor(cone * (1.0 - dist / Beam.z) * 6.0 + b) / 6.0;
+    c += vec3(0.34, 0.22, 0.04) * floor(cone * (1.0 - dist / max(Beam.z, 1.0)) * 6.0 + b) / 6.0;
+    c += vec3(0.20, 0.14, 0.03) * floor(cone2 * 4.0 + b) / 8.0;
 
     // Fog veil.
     c = mix(c, vec3(0.26, 0.30, 0.34) * (0.38 + 0.62 * Lf), Env.z * 0.40);
@@ -183,6 +192,7 @@ impl Renderer {
                     UniformDesc::new("Env", UniformType::Float4),
                     UniformDesc::new("Wind", UniformType::Float2),
                     UniformDesc::new("Calm", UniformType::Float1),
+                    UniformDesc::new("Beam2", UniformType::Float4),
                 ],
                 textures: vec!["DarkTex".to_string()],
                 ..Default::default()
@@ -243,6 +253,13 @@ impl Renderer {
         );
         m.set_uniform("Wind", light.wind);
         m.set_uniform("Calm", light.calm);
+        m.set_uniform(
+            "Beam2",
+            match light.lens {
+                Some(a) => vec4(a, LENS_HALF, LENS_RANGE, 1.0),
+                None => vec4(0.0, 0.0, 1.0, 0.0),
+            },
+        );
         m.set_texture("DarkTex", self.dark.texture.clone());
         gl_use_material(m);
         draw_texture_ex(
@@ -360,24 +377,24 @@ impl Effects {
     }
 }
 
-pub fn draw_land(level: &Level, lit: bool, time: f32) {
+pub fn draw_land(land: &[(Vec2, f32)], lit: bool, time: f32) {
     let foam_a = 0.55 + 0.25 * (time * 1.7).sin();
-    for &(c, r) in &level.land {
+    for &(c, r) in land {
         if lit {
             draw_circle(c.x, c.y, r + 1.6, with_alpha(C_FOAM, foam_a));
         } else {
             draw_circle(c.x, c.y, r + 1.2, with_alpha(C_SIL_EDGE, 0.8));
         }
     }
-    for &(c, r) in &level.land {
+    for &(c, r) in land {
         draw_circle(c.x, c.y, r, if lit { C_GRANITE } else { C_SIL });
     }
     if lit {
-        for &(c, r) in &level.land {
+        for &(c, r) in land {
             draw_circle(c.x - 0.5, c.y - 1.0, (r - 2.5).max(1.0), C_GRASS);
         }
         // Pines.
-        for (i, &(c, r)) in level.land.iter().enumerate() {
+        for (i, &(c, r)) in land.iter().enumerate() {
             for k in 0..3u32 {
                 let a = hash(i as u32 * 7 + k) * std::f32::consts::TAU;
                 let d = hash(i as u32 * 13 + k + 5) * (r - 3.5).max(0.0);
@@ -413,19 +430,50 @@ pub fn draw_harbor(lit: bool, time: f32) {
     px(82.0, 104.0, red);
 }
 
-pub fn draw_rocks(level: &Level, time: f32) {
-    for (i, &(c, r)) in level.rocks.iter().enumerate() {
+pub fn draw_rocks(world: &World, time: f32, lit: bool) {
+    for (i, r) in world.rocks.iter().enumerate() {
+        let (c, rr) = (r.pos, r.r);
         let f = 0.45 + 0.3 * (time * 2.1 + i as f32).sin();
-        draw_circle(c.x, c.y, r + 1.2, with_alpha(C_FOAM, f));
-        draw_circle(c.x + 0.6, c.y + 0.6, r, C_ROCK_LO);
-        draw_circle(c.x, c.y, r - 0.4, C_ROCK);
-        draw_circle(c.x - r * 0.3, c.y - r * 0.3, (r * 0.45).max(0.8), C_ROCK_HI);
+        if lit {
+            draw_circle(c.x, c.y, rr + 1.2, with_alpha(C_FOAM, f));
+            draw_circle(c.x + 0.6, c.y + 0.6, rr, C_ROCK_LO);
+            draw_circle(c.x, c.y, rr - 0.4, C_ROCK);
+            draw_circle(c.x - rr * 0.3, c.y - rr * 0.3, (rr * 0.45).max(0.8), C_ROCK_HI);
+        } else if !r.fogged {
+            // Rocks in clear water show as dark shapes ringed by surf.
+            draw_circle(c.x, c.y, rr + 1.4, with_alpha(Color::new(0.50, 0.62, 0.72, 1.0), 0.45 + f * 0.45));
+            draw_circle(c.x, c.y, rr, Color::new(0.17, 0.17, 0.21, 1.0));
+            draw_circle(c.x - rr * 0.3, c.y - rr * 0.3, (rr * 0.4).max(0.8), Color::new(0.26, 0.26, 0.30, 1.0));
+        }
     }
 }
 
-pub fn draw_buoys(level: &Level, time: f32) {
+/// Soft fog banks; `dense` hides what is underneath (dark pass).
+pub fn draw_fog(fog: &[Fog], time: f32, dense: bool) {
+    for (i, f) in fog.iter().enumerate() {
+        let base = if dense { Color::new(0.30, 0.34, 0.40, 1.0) } else { Color::new(0.75, 0.78, 0.80, 1.0) };
+        let a = if dense { 0.32 } else { 0.10 };
+        for k in 0..3 {
+            let o = vec2((time * 0.3 + i as f32 * 2.0 + k as f32 * 2.1).sin(), (time * 0.23 + k as f32 * 1.7).cos()) * f.r * 0.18;
+            for s in [1.0, 0.8, 0.6] {
+                draw_circle(f.pos.x + o.x, f.pos.y + o.y, f.r * s, with_alpha(base, a));
+            }
+        }
+    }
+}
+
+/// Fog-hidden rocks that were lit recently, drawn faintly on top of the fog.
+pub fn draw_remembered(world: &World) {
+    for r in world.rocks.iter().filter(|r| r.fogged && r.seen > 0.0) {
+        let a = (r.seen / MEMORY_TIME).min(1.0) * 0.8;
+        draw_circle_lines(r.pos.x, r.pos.y, r.r + 0.5, 1.0, with_alpha(Color::new(0.85, 0.80, 0.70, 1.0), a));
+        draw_circle(r.pos.x, r.pos.y, r.r - 0.5, with_alpha(Color::new(0.10, 0.10, 0.13, 1.0), a));
+    }
+}
+
+pub fn draw_buoys(routes: &[Vec<Vec2>], time: f32) {
     // Channel markers at each bend; red to port, green to starboard-ish.
-    for path in &level.paths {
+    for path in routes {
         for (k, w) in path.windows(3).enumerate() {
             let p = w[1];
             let dir = (w[2] - w[0]).normalize_or_zero();
@@ -513,32 +561,28 @@ pub fn draw_boat(b: &Boat, lit: bool, time: f32) {
     px(lantern.x, lantern.y, with_alpha(C_LANTERN, flick));
 }
 
-/// Pixel ring showing how long the captain still trusts the channel.
-pub fn draw_trust_ring(b: &Boat, time: f32) {
+/// Ring cue: red blinking when an unlit boat is about to hit something,
+/// faint gold while a captain is steering in the light.
+pub fn draw_status_ring(b: &Boat, time: f32) {
     if b.state != BoatState::Sailing {
         return;
     }
-    let conf = b.confidence();
     let n = 20;
     let r = 6.5;
-    if conf <= 0.0 {
-        // Drifting blind: blinking warning ring.
-        if (time * 4.0) as i32 % 2 == 0 {
+    if b.in_danger() {
+        let urgent = b.danger < 2.0;
+        let on = (time * if urgent { 8.0 } else { 4.0 }) as i32 % 2 == 0;
+        if on {
             for k in 0..n {
-                if k % 2 == 0 {
-                    let a = k as f32 / n as f32 * std::f32::consts::TAU;
-                    px(b.pos.x + a.cos() * r, b.pos.y + a.sin() * r, C_WARN);
-                }
+                let a = k as f32 / n as f32 * std::f32::consts::TAU;
+                px(b.pos.x + a.cos() * r, b.pos.y + a.sin() * r, C_WARN);
             }
         }
-        return;
-    }
-    let filled = (conf * n as f32).ceil() as i32;
-    let col = if conf > 0.5 { C_TRUST } else { Color::new(1.0, 0.6, 0.25, 1.0) };
-    for k in 0..n {
-        let a = -std::f32::consts::FRAC_PI_2 + k as f32 / n as f32 * std::f32::consts::TAU;
-        let c = if k < filled { col } else { Color::new(0.4, 0.45, 0.55, 0.35) };
-        px(b.pos.x + a.cos() * r, b.pos.y + a.sin() * r, c);
+    } else if b.steering() {
+        for k in (0..n).step_by(2) {
+            let a = k as f32 / n as f32 * std::f32::consts::TAU + time;
+            px(b.pos.x + a.cos() * r, b.pos.y + a.sin() * r, with_alpha(C_TRUST, 0.7));
+        }
     }
 }
 
@@ -579,45 +623,48 @@ pub fn draw_rain(view: &View, amount: f32, wind: Vec2, time: f32, lit: bool) {
     }
 }
 
-pub fn draw_world_lit(world: &World, fx: &Effects, view: &View, time: f32, show_rings: bool) {
-    let lvl = &world.level;
-    draw_rocks(lvl, time);
-    draw_land(lvl, true, time);
+pub fn draw_world_lit(world: &World, fx: &Effects, view: &View, time: f32, rings: bool) {
+    let n = &world.night;
+    draw_rocks(world, time, true);
+    draw_land(&n.land, true, time);
     draw_harbor(true, time);
-    draw_buoys(lvl, time);
-    draw_docked(world.saved, true, time);
+    draw_buoys(&n.routes, time);
+    draw_docked(world.home, true, time);
     for b in &world.boats {
-        if b.state != BoatState::Saved {
+        if b.state != BoatState::Home {
             draw_boat(b, true, time);
         }
     }
-    draw_lighthouse(true, time, world.beam.angle);
+    draw_lighthouse(true, time, world.beam_angle);
+    draw_fog(&world.fog, time, false);
     fx.draw(true);
-    draw_rain(view, lvl.rain, lvl.wind, time, true);
-    if show_rings {
+    draw_rain(view, n.rain, n.current, time, true);
+    if rings {
         for b in &world.boats {
-            draw_trust_ring(b, time);
+            draw_status_ring(b, time);
         }
     }
-    let _ = HARBOR;
 }
 
-pub fn draw_world_dark(world: &World, fx: &Effects, view: &View, time: f32, show_rings: bool) {
-    let lvl = &world.level;
-    draw_land(lvl, false, time);
+pub fn draw_world_dark(world: &World, fx: &Effects, view: &View, time: f32, rings: bool) {
+    let n = &world.night;
+    draw_rocks(world, time, false);
+    draw_land(&n.land, false, time);
     draw_harbor(false, time);
-    draw_docked(world.saved, false, time);
+    draw_docked(world.home, false, time);
+    draw_fog(&world.fog, time, true);
+    draw_remembered(world);
     for b in &world.boats {
-        if b.state != BoatState::Saved {
+        if b.state != BoatState::Home {
             draw_boat(b, false, time);
         }
     }
-    draw_lighthouse(false, time, world.beam.angle);
+    draw_lighthouse(false, time, world.beam_angle);
     fx.draw(false);
-    draw_rain(view, lvl.rain, lvl.wind, time, false);
-    if show_rings {
+    draw_rain(view, n.rain, n.current, time, false);
+    if rings {
         for b in &world.boats {
-            draw_trust_ring(b, time);
+            draw_status_ring(b, time);
         }
     }
 }
