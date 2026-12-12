@@ -25,6 +25,7 @@
   --primary-hover:201 96% 23%;
   --secondary:221 83.2% 53.3%;
   --border:212 76.3% 88.4%;
+  --sea-bg:#245677;
 }
 @media (prefers-color-scheme:dark){
   :root{
@@ -38,15 +39,16 @@
     --primary-hover:199 95.5% 73.9%;
     --secondary:213 93.9% 67.8%;
     --border:214 52% 24.5%;
+    --sea-bg:#050a16;
   }
 }
-html,body{margin:0;height:100%;background:#050a16;color:hsl(var(--foreground));overflow:hidden;
+html,body{margin:0;height:100%;background:var(--sea-bg);color:hsl(var(--foreground));overflow:hidden;
   overscroll-behavior:none;touch-action:none;-webkit-user-select:none;user-select:none;
   -webkit-tap-highlight-color:transparent;
   font:16px/1.45 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
-#wrap{position:fixed;inset:0;box-sizing:border-box;background:#050a16;
+#wrap{position:fixed;inset:0;box-sizing:border-box;background:var(--sea-bg);
   padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
-#glcanvas{display:block;width:100%;height:100%;outline:none;touch-action:none;background:#050a16}
+#glcanvas{display:block;width:100%;height:100%;outline:none;touch-action:none;background:var(--sea-bg)}
 #load{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
   background:hsl(var(--background));color:hsl(var(--foreground));transition:opacity .45s;z-index:2;text-align:center;
   padding:calc(16px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(36px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
@@ -335,6 +337,17 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
 
   function pettuPlugin(){
     var params = new URLSearchParams(location.search);
+    var themeOverride = params.get("theme");
+    var lightMq = null, isLight = false;
+    try {
+      lightMq = window.matchMedia("(prefers-color-scheme: light)");
+      isLight = lightMq.matches;
+      if (typeof lightMq.addEventListener === "function") {
+        lightMq.addEventListener("change", function(e){ isLight = e.matches; });
+      } else if (typeof lightMq.addListener === "function") {
+        lightMq.addListener(function(e){ isLight = e.matches; });
+      }
+    } catch (e) {}
     function str(p, l){ return UTF8ToString(p, l); }
     miniquad_add_plugin({
       name: "pettu",
@@ -370,6 +383,11 @@ h1{margin:0;font-size:clamp(22px,6vw,30px);font-weight:600;letter-spacing:-0.015
         io.env.pettu_sync = function(p, l){ pettu_sync(str(p, l)); };
         io.env.pettu_coarse_pointer = function(){
           try { return window.matchMedia("(pointer: coarse)").matches ? 1 : 0; } catch (e) { return 0; }
+        };
+        io.env.pettu_light_mode = function(){
+          if (themeOverride === "light") return 1;
+          if (themeOverride === "dark") return 0;
+          return isLight ? 1 : 0;
         };
         io.env.pettu_ready = function(){
           ready = true;

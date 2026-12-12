@@ -41,6 +41,10 @@ pub struct Night {
     pub rain: f32,
     pub lightning: Option<(f32, f32)>,
     pub start_angle: f32,
+    /// Extra lamp oil on top of keeper tank (used to ease Daily Storm).
+    pub oil_bonus: f32,
+    /// Boat speed multiplier (1.0 on run nights, slightly slower on Daily Storm).
+    pub speed_mul: f32,
 }
 
 fn pts(p: &[(f32, f32)]) -> Vec<Vec2> {
@@ -116,11 +120,15 @@ pub fn settle_rocks(rocks: &mut [(Vec2, f32)], routes: &[Vec<Vec2>]) {
 pub struct Difficulty {
     pub routes: usize,
     pub goal: usize,
+    pub wreck_limit: usize,
     pub spawn_every: f32,
     pub max_boats: usize,
     pub current: f32,
     pub fog_banks: usize,
     pub flank_rocks: usize,
+    pub outer_rocks: usize,
+    pub oil_bonus: f32,
+    pub speed_mul: f32,
     pub rain: f32,
     pub lightning: bool,
 }
@@ -132,26 +140,35 @@ pub fn difficulty(night: usize) -> Difficulty {
     Difficulty {
         routes: [2, 3, 3, 4, 4][i],
         goal: [6, 7, 8, 9, 10][i],
+        wreck_limit: 3,
         spawn_every: [9.0, 8.0, 7.4, 6.8, 6.3][i],
         max_boats: [3, 3, 4, 4, 4][i],
         current: [1.4, 1.8, 2.1, 2.4, 2.7][i],
         fog_banks: [1, 2, 2, 3, 3][i],
         flank_rocks: [4, 6, 8, 9, 10][i],
+        outer_rocks: 3,
+        oil_bonus: 0.0,
+        speed_mul: 1.0,
         rain: [0.35, 0.45, 0.6, 0.75, 1.0][i],
         lightning: n >= 5,
     }
 }
 
-/// Daily Storm: a single night a little harder than night 3.
+/// Daily Storm: one deterministic storm night played without run upgrades,
+/// eased so a careful keeper with base stats can reliably bring most boats home.
 pub fn daily_difficulty() -> Difficulty {
     Difficulty {
         routes: 4,
         goal: 7,
-        spawn_every: 7.0,
-        max_boats: 4,
-        current: 2.2,
-        fog_banks: 3,
-        flank_rocks: 8,
+        wreck_limit: 4,
+        spawn_every: 7.6,
+        max_boats: 3,
+        current: 1.9,
+        fog_banks: 2,
+        flank_rocks: 6,
+        outer_rocks: 2,
+        oil_bonus: 25.0,
+        speed_mul: 0.90,
         rain: 0.7,
         lightning: true,
     }
@@ -196,7 +213,7 @@ pub fn generate(number: usize, seed: u32, d: &Difficulty) -> Night {
         rocks.push((base + perp * side * (r + CHANNEL_CLEARANCE + rng.range(1.0, 4.0)), r));
     }
     // A few outer skerries.
-    for _ in 0..3 {
+    for _ in 0..d.outer_rocks {
         rocks.push((vec2(rng.range(16.0, CORE - 16.0), rng.range(16.0, CORE - 16.0)), rng.range(2.5, 4.0)));
     }
     settle_rocks(&mut rocks, &routes);
@@ -242,13 +259,15 @@ pub fn generate(number: usize, seed: u32, d: &Difficulty) -> Night {
         fog,
         current,
         goal: d.goal,
-        wreck_limit: 3,
+        wreck_limit: d.wreck_limit,
         spawn_every: d.spawn_every,
         max_boats: d.max_boats,
         dawn: 120.0 + d.goal as f32 * d.spawn_every,
         rain: d.rain,
         lightning: if d.lightning { Some((7.0, 14.0)) } else { None },
         start_angle,
+        oil_bonus: d.oil_bonus,
+        speed_mul: d.speed_mul,
     }
 }
 

@@ -96,7 +96,10 @@ pub fn night_layout_hash(n: &Night) -> u32 {
     hash_f32(&mut h, n.current.x);
     hash_f32(&mut h, n.current.y);
     hash_f32(&mut h, n.goal as f32);
+    hash_f32(&mut h, n.wreck_limit as f32);
     hash_f32(&mut h, n.spawn_every);
+    hash_f32(&mut h, n.oil_bonus);
+    hash_f32(&mut h, n.speed_mul);
     h
 }
 
@@ -203,11 +206,22 @@ mod tests {
         assert_ne!(a.seed, c.seed);
         assert_ne!(a.layout_hash, c.layout_hash);
         let base = 1_796_947_200i64;
-        for day in 0..10 {
+        for day in 0..20 {
             let (y, m, d) = utc_date_from_epoch(base + day * 86_400);
             let ds = format!("{y:04}-{m:02}-{d:02}");
-            assert!(crate::sim::valid_night(&daily_night(&ds).night), "daily {ds} failed validation");
+            let dn = daily_night(&ds);
+            assert!(crate::sim::valid_night(&dn.night), "daily {ds} failed validation");
+            assert_eq!(dn.night.fog.len(), 2);
+            assert_eq!(dn.night.wreck_limit, 4);
+            assert!(dn.night.oil_bonus > 0.0);
+            assert!(dn.night.speed_mul < 1.0);
         }
+        // A slower human-paced keeper (0.85s reaction) should also win 2026-12-11.
+        let dn = daily_night("2026-12-11");
+        let mut slow_keeper = crate::sim::Keeper::default();
+        slow_keeper.react = 0.85;
+        let res = crate::sim::simulate(&dn.night, &crate::sim::Stats::default(), Some(&mut slow_keeper), 1.0 / 30.0);
+        assert_eq!(res.outcome, crate::sim::Outcome::Won, "slower human-paced keeper should win eased Daily Storm");
     }
 
     #[test]

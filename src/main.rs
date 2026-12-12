@@ -16,7 +16,7 @@ use daily::DailyBest;
 use nights::{LIGHTHOUSE, RUN_NIGHTS};
 use render::{Effects, LightParams, Renderer, View};
 use sim::{Aim, BeamMode, BoatState, Keeper, LoseReason, Outcome, SimEvent, Stats, Upgrade, World};
-use ui::{Align, Pointer, Ui, GOLD, INK, INK_DIM, RED};
+use ui::{Align, Pointer, Ui, GOLD, RED};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const GIT_SHA: &str = env!("PETTU_GIT_SHA");
@@ -173,19 +173,21 @@ struct Layout {
 
 fn layout(sw: f32, sh: f32, k: f32) -> Layout {
     let side = sw > sh * 1.45 && sh < 640.0;
-    let b = (44.0 * k).round();
+    let big_hud = !side && sw >= 760.0 && sh >= 700.0;
+    let b = (if big_hud { 56.0 } else { 44.0 * k }).round();
     if side {
-        let hw = (b + 28.0).round();
-        let cw = (96.0 * k).round();
+        let hw = (b + 48.0).round();
+        let cw = (132.0 * k).round();
         let hud = Rect::new(0.0, 0.0, hw, sh);
         let field = Rect::new(hw, 0.0, sw - hw - cw, sh);
         let cx = sw - cw;
-        let mh = (72.0 * k).round();
-        let mode = Rect::new(cx + 8.0, sh - mh - 10.0, cw - 16.0, mh);
-        let sbh = (50.0 * k).round().max(44.0);
-        let lamp = Rect::new(cx + 8.0, mode.y - sbh - 8.0, cw - 16.0, sbh);
-        let horn = Rect::new(cx + 8.0, lamp.y - sbh - 8.0, cw - 16.0, sbh);
-        let lens = Rect::new(cx + 8.0, horn.y - sbh - 8.0, cw - 16.0, sbh);
+        let mh = (74.0 * k).round();
+        let mode = Rect::new(cx + 8.0, sh - mh - 8.0, cw - 16.0, mh);
+        let sbh = (54.0 * k).round().max(48.0);
+        let gap = 6.0;
+        let lamp = Rect::new(cx + 8.0, mode.y - sbh - gap, cw - 16.0, sbh);
+        let horn = Rect::new(cx + 8.0, lamp.y - sbh - gap, cw - 16.0, sbh);
+        let lens = Rect::new(cx + 8.0, horn.y - sbh - gap, cw - 16.0, sbh);
         Layout {
             side,
             hud,
@@ -198,15 +200,23 @@ fn layout(sw: f32, sh: f32, k: f32) -> Layout {
             lens,
         }
     } else {
-        let hh = (b + 12.0 + 20.0).round();
-        let ch = (64.0 * k + 18.0).round();
+        let hh = if big_hud { 116.0 } else { (94.0 * k).round() };
+        let ch = if big_hud { 112.0 } else { (70.0 * k + 18.0).round() };
         let hud = Rect::new(0.0, 0.0, sw, hh);
         let field = Rect::new(0.0, hh, sw, sh - hh - ch);
         let cy = sh - ch + 9.0;
         let bh = ch - 18.0;
-        let mw = (132.0 * k).round().min(sw * 0.36);
-        let sbw = (60.0 * k).round().max(48.0);
+        let mw = if big_hud {
+            288.0
+        } else {
+            (158.0 * k).round().min((sw * 0.39).round())
+        };
         let gap = 8.0;
+        let sbw = if big_hud {
+            132.0
+        } else {
+            (72.0 * k).round().min(((sw - mw - 42.0) / 3.0).floor()).max(54.0)
+        };
         let mode = Rect::new(sw - mw - 10.0, cy, mw, bh);
         let lamp = Rect::new(10.0, cy, sbw, bh);
         let horn = Rect::new(lamp.right() + gap, cy, sbw, bh);
@@ -215,8 +225,8 @@ fn layout(sw: f32, sh: f32, k: f32) -> Layout {
             side,
             hud,
             field,
-            pause: Rect::new(6.0, 6.0, b, b),
-            mute: Rect::new(sw - b - 6.0, 6.0, b, b),
+            pause: Rect::new(8.0, 10.0, b, b),
+            mute: Rect::new(sw - b - 8.0, 10.0, b, b),
             mode,
             lamp,
             horn,
@@ -667,7 +677,7 @@ impl App {
             Some((id, r, c, a))
         });
         if let Some((_, r, _, _)) = &focus {
-            ui::focus_ring(*r);
+            ui::focus_ring(*r, self.ui.light_mode);
         }
         let sig = match &focus {
             Some((id, r, c, a)) => format!(
@@ -693,13 +703,18 @@ impl App {
         let sw = screen_width();
         let sh = screen_height();
         self.ui.dpi = screen_dpi_scale();
-        self.ui.k = (sw.min(sh) / 400.0).clamp(1.0, 1.35);
+        self.ui.k = (sw.min(sh) / 400.0).clamp(1.0, 1.38);
+        self.ui.light_mode = platform::light_mode();
         self.ui.warm_fonts();
         self.read_pointer();
         self.ui.buttons.clear();
         self.events.clear();
         self.apply_a11y_actions();
-        clear_background(Color::new(0.016, 0.03, 0.068, 1.0));
+        clear_background(if self.ui.light_mode {
+            Color::new(0.14, 0.34, 0.47, 1.0)
+        } else {
+            Color::new(0.016, 0.03, 0.068, 1.0)
+        });
         match self.screen {
             Screen::Title => self.title(dt, sw, sh),
             Screen::Play => self.night_screen(dt, sw, sh),
@@ -757,52 +772,82 @@ impl App {
             *d = Demo::new(d.seed.wrapping_add(1));
         }
         let k = self.ui.k;
+        let light_mode = self.ui.light_mode;
         let view = View::fit(vec2(sw, sh), self.ui.dpi, Rect::new(0.0, 0.0, sw, sh), FOCUS);
-        draw_world(&mut self.renderer, &d.world, &d.fx, &view, self.time, false, 0.72);
+        draw_world(&mut self.renderer, &d.world, &d.fx, &view, self.time, false, if light_mode { 0.96 } else { 0.72 }, light_mode, 0.0);
 
         let daily_label = self.daily_button_label();
         let best = self.best;
         let muted = self.audio.muted;
         let jump_daily = self.jump_daily;
         let u = &mut self.ui;
+        let pal = u.pal();
         let title = "PETTU LIGHTHOUSE";
         let base = u.text_size(title, 10.0).x / 10.0;
         let size = ((sw * 0.86) / base).min(56.0 * k);
         let cy = if sh < 450.0 { sh * 0.24 } else { sh * 0.28 };
         let band_top = (cy - size * 1.9).max(8.0);
         let band_h = (cy + size * 1.8 - band_top).max(size * 3.5);
-        draw_rectangle(0.0, band_top, sw, band_h, Color::new(0.0, 0.02, 0.06, 0.6));
-        u.pill("PREVIEW", sw / 2.0, cy - size * 1.15, (11.0 * k).max(10.0), Align::Center);
-        u.text_shadow(title, sw / 2.0, cy, size, GOLD, Align::Center);
-        u.text_shadow("Särkisalo archipelago · five stormy nights", sw / 2.0, cy + size * 1.05, (size * 0.34).max(14.0).min(sw / 26.0).max(12.0), INK, Align::Center);
+        draw_rectangle(0.0, band_top, sw, band_h, pal.band);
+        if light_mode {
+            draw_rectangle(0.0, band_top, sw, 1.5, pal.bar_edge);
+            draw_rectangle(0.0, band_top + band_h - 1.5, sw, 1.5, pal.bar_edge);
+        }
+        u.pill("PREVIEW", sw / 2.0, cy - size * 1.15, (12.0 * k).max(11.0), Align::Center);
+        u.text_shadow(title, sw / 2.0, cy, size, pal.gold, Align::Center);
+        u.text_shadow(
+            "Särkisalo archipelago · five stormy nights",
+            sw / 2.0,
+            cy + size * 1.05,
+            (size * 0.34).max(15.0).min(sw / 25.0).max(13.0),
+            pal.ink,
+            Align::Center,
+        );
 
-        let blink = 0.55 + 0.45 * (self.time * 3.0).sin().abs();
+        let blink = 0.62 + 0.38 * (self.time * 3.0).sin().abs();
         let prompt = if jump_daily { "Tap to play Daily Storm" } else { "Tap to start a run" };
         let prompt_y = if sh < 450.0 { sh * 0.52 } else { sh * 0.58 };
         let pw = u.text_size(prompt, 24.0 * k).x + 24.0;
-        u.buttons.push(("start".to_string(), Rect::new(sw / 2.0 - pw / 2.0, prompt_y - 18.0 * k, pw, 36.0 * k)));
-        u.text_shadow(prompt, sw / 2.0, prompt_y, 24.0 * k, Color::new(1.0, 1.0, 1.0, blink), Align::Center);
         let sub = "Tap boats to light their way home. Mind the oil.";
-        let ss = (14.0 * k).min((sw - 24.0) / (u.text_size(sub, 10.0).x / 10.0)).max(11.0);
-        u.text_shadow(sub, sw / 2.0, prompt_y + 28.0 * k, ss, INK_DIM, Align::Center);
-        let mut y = prompt_y + 50.0 * k;
+        let ss = (15.0 * k).min((sw - 28.0) / (u.text_size(sub, 10.0).x / 10.0)).max(12.0);
+        if light_mode {
+            let card_w = (pw.max(u.text_size(sub, ss).x + 28.0) + 16.0).min(sw - 16.0);
+            let card_h = if best.is_some() { 94.0 * k } else { 70.0 * k };
+            let cr = Rect::new(sw / 2.0 - card_w / 2.0, prompt_y - 22.0 * k, card_w, card_h);
+            draw_rectangle(cr.x, cr.y, cr.w, cr.h, pal.band);
+            draw_rectangle_lines(cr.x, cr.y, cr.w, cr.h, 1.5, pal.bar_edge);
+        }
+        u.buttons.push(("start".to_string(), Rect::new(sw / 2.0 - pw / 2.0, prompt_y - 18.0 * k, pw, 36.0 * k)));
+        let prompt_col = if light_mode {
+            Color::new(pal.ink.r, pal.ink.g, pal.ink.b, blink)
+        } else {
+            Color::new(1.0, 1.0, 1.0, blink)
+        };
+        u.text_shadow(prompt, sw / 2.0, prompt_y, 24.0 * k, prompt_col, Align::Center);
+        u.text_shadow(sub, sw / 2.0, prompt_y + 28.0 * k, ss, pal.ink_dim, Align::Center);
+        let mut y = prompt_y + 52.0 * k;
         if let Some(b) = best {
             let line = format!("Best run: {} pts · {}/{} nights", b.score, b.nights, RUN_NIGHTS);
-            u.text_shadow(&line, sw / 2.0, y, 14.0 * k, GOLD, Align::Center);
+            u.text_shadow(&line, sw / 2.0, y, 15.0 * k, pal.gold, Align::Center);
             y += 22.0 * k;
         }
-        let daily_h = (44.0 * k).round();
-        let daily_w = (sw - 32.0).min(340.0 * k);
-        let daily_y = y.min(sh - daily_h - 30.0);
+        let daily_h = (46.0 * k).round();
+        let daily_w = (sw - 32.0).min(350.0 * k);
+        let daily_y = y.min(sh - daily_h - 32.0);
         let daily_r = Rect::new((sw - daily_w) / 2.0, daily_y, daily_w, daily_h);
         let daily_clicked = u.button_primary("daily", daily_r, &daily_label);
         let b = 44.0 * k;
         let mute_r = Rect::new(sw - b - 6.0, 6.0, b, b);
         let mute_clicked = u.button_frame("mute", mute_r);
-        ui::icon_speaker(mute_r, INK, muted);
+        ui::icon_speaker(mute_r, pal.ink, muted, pal.red);
+        if light_mode {
+            draw_rectangle(0.0, sh - 26.0, sw, 26.0, Color::new(0.93, 0.965, 1.0, 0.85));
+            draw_rectangle(0.0, sh - 26.0, sw, 1.0, pal.bar_edge);
+        }
         let badge = format!("v{VERSION} · {GIT_SHA}");
-        u.text(&badge, 10.0, sh - 14.0, 13.0, Color::new(0.75, 0.8, 0.9, 0.8), Align::Left);
-        u.text("Newborg Game Labs", sw - 10.0, sh - 14.0, 13.0, Color::new(0.75, 0.8, 0.9, 0.8), Align::Right);
+        let foot_col = if light_mode { pal.ink_dim } else { Color::new(0.78, 0.83, 0.92, 0.88) };
+        u.text(&badge, 10.0, sh - 13.0, 14.5, foot_col, Align::Left);
+        u.text("Newborg Game Labs", sw - 10.0, sh - 13.0, 14.5, foot_col, Align::Right);
 
         let on_btn = self.press_at.is_some_and(|p| daily_r.contains(p) || mute_r.contains(p));
         let go = (self.ui.p.released && self.press_at.is_some() && !on_btn)
@@ -979,7 +1024,8 @@ impl App {
             let s = p.shake * p.shake * 3.0 * v.zoom.min(3.0);
             v.offset += vec2((self.time * 71.0).sin() * s, (self.time * 53.0).cos() * s);
         }
-        draw_world(&mut self.renderer, &p.world, &p.fx, &v, self.time, true, 1.0);
+        let field_top_px = ((field.y - v.offset.y) / v.zoom).max(0.0);
+        draw_world(&mut self.renderer, &p.world, &p.fx, &v, self.time, true, 1.0, self.ui.light_mode, field_top_px);
         self.draw_overlays(&mut p, &v, k);
 
         // ---- pointer: tap a boat to lock on, tap sea to aim there, drag to sweep
@@ -996,7 +1042,7 @@ impl App {
                         .world
                         .sailing()
                         .map(|b| (b.id, (v.to_screen(b.pos) - pos).length()))
-                        .filter(|&(_, d)| d < (32.0f32).max(v.zoom * 9.0))
+                        .filter(|&(_, d)| d < (32.0f32).max(v.zoom * 12.0))
                         .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
                     match hit {
                         Some((id, _)) => {
@@ -1143,7 +1189,7 @@ impl App {
                 p.phase,
                 p.paused,
                 w.oil,
-                w.stats.tank(),
+                w.tank(),
                 w.mode.name(),
                 w.beam_on(),
                 w.beam_angle,
@@ -1163,20 +1209,59 @@ impl App {
         );
     }
 
-    /// Screen-space cues: lock ring, aim marker, danger "!", keyboard cursor, hints.
+    /// Screen-space cues: harbour label, lock ring, aim marker, danger "!", keyboard cursor, hints.
     fn draw_overlays(&mut self, p: &mut Play, v: &View, k: f32) {
         let u = &mut self.ui;
+        let light_mode = u.light_mode;
         let t = self.time;
         let w = &p.world;
-        let ring = (9.0 * v.zoom).max(16.0);
+        let ring = (11.5 * v.zoom).max(22.0);
+
+        // Harbour marker: crisp "HARBOUR" badge on the south shore + glowing arrow into the basin.
+        let h_lbl = v.to_screen(vec2(nights::HARBOR.x, 99.5));
+        let h_sz = (14.0 * k).clamp(13.5, 18.5);
+        let h_tw = u.text_size("HARBOUR", h_sz).x;
+        let h_bw = (h_tw + 12.0).round();
+        let h_bh = (h_sz * 0.92).round().max(13.0);
+        let h_bg = if light_mode {
+            Color::new(0.95, 0.98, 1.0, 0.88)
+        } else {
+            Color::new(0.02, 0.05, 0.11, 0.82)
+        };
+        let h_fg = if light_mode {
+            Color::new(0.46, 0.25, 0.01, 1.0)
+        } else {
+            Color::new(1.0, 0.86, 0.44, 0.96)
+        };
+        let h_edge = if light_mode {
+            Color::new(0.56, 0.34, 0.04, 0.80)
+        } else {
+            Color::new(1.0, 0.82, 0.38, 0.72)
+        };
+        draw_rectangle(h_lbl.x - h_bw / 2.0, h_lbl.y - h_bh / 2.0, h_bw, h_bh, h_bg);
+        draw_rectangle_lines(h_lbl.x - h_bw / 2.0, h_lbl.y - h_bh / 2.0, h_bw, h_bh, 1.5, h_edge);
+        u.text("HARBOUR", h_lbl.x, h_lbl.y, h_sz, h_fg, Align::Center);
+        let bob = (t * 3.0).sin() * 2.0;
+        let tip_y = h_lbl.y + h_bh / 2.0 + 6.0 * k + bob;
+        let base_y = h_lbl.y + h_bh / 2.0 + 1.5 * k + bob;
+        draw_triangle(
+            vec2(h_lbl.x - 4.5 * k, base_y),
+            vec2(h_lbl.x + 4.5 * k, base_y),
+            vec2(h_lbl.x, tip_y),
+            Color::new(1.0, 0.82, 0.34, 0.92),
+        );
+
         for b in w.sailing() {
             let s = v.to_screen(b.pos);
             u.buttons.push((format!("boat{}", b.id), Rect::new(s.x - ring, s.y - ring, ring * 2.0, ring * 2.0)));
             if b.in_danger() && p.phase == Phase::Playing {
-                let a = if b.danger < 2.0 { 0.6 + 0.4 * (t * 10.0).sin() } else { 0.85 };
-                let y = s.y - ring - 8.0 * k;
-                draw_circle(s.x, y, 9.0 * k, Color::new(0.6, 0.05, 0.03, 0.85 * a));
-                u.text("!", s.x, y, 16.0 * k, Color::new(1.0, 0.95, 0.9, a), Align::Center);
+                let a = if b.danger < 2.0 { 0.65 + 0.35 * (t * 10.0).sin() } else { 0.92 };
+                let br = (10.5 * k).round();
+                let y = s.y - ring - br - 3.0;
+                draw_circle(s.x, y, br + 1.8, Color::new(0.02, 0.03, 0.08, 0.85 * a));
+                draw_circle(s.x, y, br, Color::new(0.86, 0.14, 0.10, 0.96 * a));
+                draw_circle_lines(s.x, y, br, 1.8, Color::new(1.0, 0.96, 0.90, 0.95 * a));
+                u.text("!", s.x, y, 18.0 * k, Color::new(1.0, 0.98, 0.94, a), Align::Center);
             }
         }
         let hs = v.to_screen(nights::HARBOR + vec2(0.0, 14.0));
@@ -1185,23 +1270,38 @@ impl App {
             Aim::Boat(id) => {
                 if let Some(b) = w.boat(id) {
                     let s = v.to_screen(b.pos);
-                    let r = ring * 0.9;
+                    let r = ring * 0.92;
                     for i in 0..4 {
                         let a = t * 2.0 + i as f32 * std::f32::consts::FRAC_PI_2;
                         let a0 = vec2(a.cos(), a.sin());
-                        let a1 = vec2((a + 0.7).cos(), (a + 0.7).sin());
-                        draw_line(s.x + a0.x * r, s.y + a0.y * r, s.x + a1.x * r, s.y + a1.y * r, 2.5, GOLD);
+                        let a1 = vec2((a + 0.72).cos(), (a + 0.72).sin());
+                        draw_line(
+                            s.x + a0.x * r,
+                            s.y + a0.y * r,
+                            s.x + a1.x * r,
+                            s.y + a1.y * r,
+                            4.5,
+                            Color::new(0.02, 0.04, 0.09, 0.82),
+                        );
+                        draw_line(s.x + a0.x * r, s.y + a0.y * r, s.x + a1.x * r, s.y + a1.y * r, 2.6, GOLD);
                     }
                 }
             }
             Aim::Point(q) => {
                 let s = v.to_screen(q);
-                let r = 7.0 * k;
-                draw_circle_lines(s.x, s.y, r, 2.0, Color::new(1.0, 0.85, 0.4, 0.9));
-                draw_line(s.x - r * 1.6, s.y, s.x - r * 0.6, s.y, 2.0, GOLD);
-                draw_line(s.x + r * 0.6, s.y, s.x + r * 1.6, s.y, 2.0, GOLD);
-                draw_line(s.x, s.y - r * 1.6, s.x, s.y - r * 0.6, 2.0, GOLD);
-                draw_line(s.x, s.y + r * 0.6, s.x, s.y + r * 1.6, 2.0, GOLD);
+                let r = 8.0 * k;
+                let halo = Color::new(0.02, 0.04, 0.09, 0.78);
+                draw_circle_lines(s.x, s.y, r, 3.6, halo);
+                draw_circle_lines(s.x, s.y, r, 2.0, Color::new(1.0, 0.86, 0.40, 0.96));
+                for (p0, p1) in [
+                    (vec2(s.x - r * 1.6, s.y), vec2(s.x - r * 0.6, s.y)),
+                    (vec2(s.x + r * 0.6, s.y), vec2(s.x + r * 1.6, s.y)),
+                    (vec2(s.x, s.y - r * 1.6), vec2(s.x, s.y - r * 0.6)),
+                    (vec2(s.x, s.y + r * 0.6), vec2(s.x, s.y + r * 1.6)),
+                ] {
+                    draw_line(p0.x, p0.y, p1.x, p1.y, 3.8, halo);
+                    draw_line(p0.x, p0.y, p1.x, p1.y, 2.2, GOLD);
+                }
             }
             Aim::None => {}
         }
@@ -1212,13 +1312,13 @@ impl App {
             };
             if let Some(q) = target {
                 let s = v.to_screen(q);
-                ui::focus_ring(Rect::new(s.x - ring, s.y - ring, ring * 2.0, ring * 2.0));
+                ui::focus_ring(Rect::new(s.x - ring, s.y - ring, ring * 2.0, ring * 2.0), light_mode);
             }
         }
         for pop in &p.pops {
-            let s = v.to_screen(pop.at) - vec2(0.0, 14.0 * k + pop.t * 26.0);
+            let s = v.to_screen(pop.at) - vec2(0.0, 16.0 * k + pop.t * 26.0);
             let a = (1.6 - pop.t).min(1.0);
-            u.text_shadow(pop.text, s.x, s.y, 15.0 * k, Color::new(pop.color.r, pop.color.g, pop.color.b, a), Align::Center);
+            u.text_shadow(pop.text, s.x, s.y, 16.0 * k, Color::new(pop.color.r, pop.color.g, pop.color.b, a), Align::Center);
         }
     }
 
@@ -1226,6 +1326,8 @@ impl App {
         let muted = self.audio.muted;
         let touch = self.touch_seen;
         let u = &mut self.ui;
+        let pal = u.pal();
+        let light_mode = u.light_mode;
         let w = &p.world;
         let field = lay.field;
         let fcx = field.center().x;
@@ -1241,10 +1343,10 @@ impl App {
             };
             let line = format!("Bring {} boats home · {} wrecks end the night", w.night.goal, w.night.wreck_limit);
             let ts = (24.0 * k).min(field.w * 0.9 / (u.text_size(&title, 10.0).x / 10.0));
-            let ls = (14.0 * k).min(field.w * 0.92 / (u.text_size(&line, 10.0).x / 10.0));
-            draw_rectangle(field.x, cy - ts * 1.1, field.w, ts * 2.9, Color::new(0.0, 0.02, 0.06, 0.6 * a));
-            u.text_shadow(&title, fcx, cy, ts, Color::new(1.0, 0.82, 0.38, a), Align::Center);
-            u.text_shadow(&line, fcx, cy + ts * 1.15, ls, Color::new(0.95, 0.93, 0.86, a), Align::Center);
+            let ls = (15.5 * k).min(field.w * 0.92 / (u.text_size(&line, 10.0).x / 10.0));
+            draw_rectangle(field.x, cy - ts * 1.1, field.w, ts * 2.9, Color::new(pal.band.r, pal.band.g, pal.band.b, pal.band.a * a));
+            u.text_shadow(&title, fcx, cy, ts, Color::new(pal.gold.r, pal.gold.g, pal.gold.b, a), Align::Center);
+            u.text_shadow(&line, fcx, cy + ts * 1.15, ls, Color::new(pal.ink.r, pal.ink.g, pal.ink.b, a), Align::Center);
         }
         // First-night hint.
         if p.first_play && playing && p.intro_t > 1.0 {
@@ -1256,99 +1358,140 @@ impl App {
                 None
             };
             if let Some(msg) = msg {
-                let a = 0.7 + 0.3 * (self.time * 3.0).sin();
-                let ms = (17.0 * k).min((field.w - 28.0) / (u.text_size(msg, 10.0).x / 10.0));
+                let a = 0.75 + 0.25 * (self.time * 3.0).sin();
+                let ms = (17.5 * k).min((field.w - 28.0) / (u.text_size(msg, 10.0).x / 10.0));
                 let bw = u.text_size(msg, ms).x + 24.0;
                 let y = field.bottom() - 30.0 * k;
-                draw_rectangle(fcx - bw / 2.0, y - 17.0 * k, bw, 34.0 * k, Color::new(0.0, 0.02, 0.06, 0.7));
-                u.text_shadow(msg, fcx, y, ms, Color::new(1.0, 0.9, 0.6, a), Align::Center);
+                draw_rectangle(fcx - bw / 2.0, y - 17.0 * k, bw, 34.0 * k, pal.band);
+                if light_mode {
+                    draw_rectangle_lines(fcx - bw / 2.0, y - 17.0 * k, bw, 34.0 * k, 1.5, pal.bar_edge);
+                }
+                let hc = if light_mode { pal.ink } else { Color::new(1.0, 0.9, 0.6, 1.0) };
+                u.text_shadow(msg, fcx, y, ms, Color::new(hc.r, hc.g, hc.b, a), Align::Center);
             }
         }
 
         // Bars.
-        let bar = Color::new(0.01, 0.025, 0.06, 0.82);
-        let edge = Color::new(0.95, 0.78, 0.40, 0.35);
         let sw = screen_width();
         let sh = screen_height();
         if lay.side {
-            draw_rectangle(0.0, 0.0, lay.hud.w, sh, bar);
-            draw_rectangle(lay.hud.w - 1.0, 0.0, 1.0, sh, edge);
+            draw_rectangle(0.0, 0.0, lay.hud.w, sh, pal.bar);
+            draw_rectangle(lay.hud.w - 1.5, 0.0, 1.5, sh, pal.bar_edge);
             let cx0 = field.right();
-            draw_rectangle(cx0, 0.0, sw - cx0, sh, bar);
-            draw_rectangle(cx0, 0.0, 1.0, sh, edge);
+            draw_rectangle(cx0, 0.0, sw - cx0, sh, pal.bar);
+            draw_rectangle(cx0, 0.0, 1.5, sh, pal.bar_edge);
         } else {
-            draw_rectangle(0.0, 0.0, sw, lay.hud.h, bar);
-            draw_rectangle(0.0, lay.hud.h - 1.0, sw, 1.0, edge);
-            draw_rectangle(0.0, field.bottom(), sw, sh - field.bottom(), bar);
-            draw_rectangle(0.0, field.bottom(), sw, 1.0, edge);
+            draw_rectangle(0.0, 0.0, sw, lay.hud.h, pal.bar);
+            draw_rectangle(0.0, lay.hud.h - 1.5, sw, 1.5, pal.bar_edge);
+            draw_rectangle(0.0, field.bottom(), sw, sh - field.bottom(), pal.bar);
+            draw_rectangle(0.0, field.bottom(), sw, 1.5, pal.bar_edge);
         }
         if u.button_frame("pause", lay.pause) {
             *action = Some(if p.paused { ACT_RESUME } else { ACT_PAUSE });
         }
-        ui::icon_pause(lay.pause, INK);
+        ui::icon_pause(lay.pause, pal.ink);
         if u.button_frame("mute", lay.mute) {
             *action = Some(ACT_MUTE);
         }
-        ui::icon_speaker(lay.mute, INK, muted);
+        ui::icon_speaker(lay.mute, pal.ink, muted, pal.red);
 
-        let night_txt = match p.mode {
-            Mode::Run => format!("N{}/{}", w.night.number, RUN_NIGHTS),
-            Mode::Daily { .. } => "Daily".to_string(),
+        let (night_txt, night_cap) = match p.mode {
+            Mode::Run => (format!("N{}/{}", w.night.number, RUN_NIGHTS), "NIGHT"),
+            Mode::Daily { .. } => ("DAILY".to_string(), "STORM"),
         };
         let home_txt = format!("{}/{}", w.home, w.night.goal);
         let wreck_txt = format!("{}/{}", w.wrecks, w.night.wreck_limit);
         let score_txt = format!("{}", p.total_score());
-        let home_col = if w.home + 1 >= w.night.goal { GOLD } else { INK };
-        let wcol = if w.wrecks + 1 >= w.night.wreck_limit && w.wrecks > 0 { RED } else { INK };
-        let oil_frac = (w.oil / w.stats.tank()).clamp(0.0, 1.0);
-        let oil_col = if oil_frac < 0.2 { RED } else { Color::new(1.0, 0.78, 0.30, 1.0) };
+        let home_col = if w.home + 1 >= w.night.goal { pal.gold } else { pal.ink };
+        let wcol = if w.wrecks + 1 >= w.night.wreck_limit && w.wrecks > 0 { pal.red } else { pal.ink };
+        let oil_frac = (w.oil / w.tank()).clamp(0.0, 1.0);
+        let oil_col = if oil_frac < 0.2 { pal.red } else { pal.oil };
         if lay.side {
             let cx = lay.hud.w / 2.0;
-            let ts = (15.0 * k).min(lay.hud.w * 0.26);
-            let mut y = lay.pause.bottom() + 14.0;
-            u.text(&night_txt, cx, y, ts, GOLD, Align::Center);
-            y += ts * 1.6;
-            ui::icon_boat(cx, y, ts * 1.2, home_col);
-            u.text(&home_txt, cx, y + ts * 1.0, ts, home_col, Align::Center);
-            y += ts * 2.6;
-            ui::icon_wreck(cx, y, ts * 0.9, RED);
-            u.text(&wreck_txt, cx, y + ts * 1.0, ts, wcol, Align::Center);
-            y += ts * 2.2;
-            u.text(&score_txt, cx, y, ts * 0.9, INK_DIM, Align::Center);
-            y += ts * 1.2;
+            let ts = (20.0 * k).min(lay.hud.w * 0.25).max(19.0);
+            let cap_sz = (18.5 * k).clamp(18.0, 22.0);
+            let top = lay.pause.bottom() + 13.0;
+            let step = ((lay.mute.y - top - 94.0) / 4.0).clamp(33.0, 44.0);
+            let mut y = top;
+            u.text(&night_txt, cx, y, ts, pal.gold, Align::Center);
+            u.text(night_cap, cx, y + 15.0, cap_sz, pal.ink_dim, Align::Center);
+            y += step;
+            let hw = u.text_size(&home_txt, ts).x;
+            ui::icon_boat(cx - hw * 0.5 - 7.0, y, 12.0, home_col);
+            u.text(&home_txt, cx + 6.0, y, ts, home_col, Align::Center);
+            u.text("HOME", cx, y + 15.0, cap_sz, pal.ink_dim, Align::Center);
+            y += step;
+            let ww = u.text_size(&wreck_txt, ts).x;
+            ui::icon_wreck(cx - ww * 0.5 - 7.0, y, 11.0, pal.red);
+            u.text(&wreck_txt, cx + 6.0, y, ts, wcol, Align::Center);
+            u.text("WRECKS", cx, y + 15.0, cap_sz, pal.ink_dim, Align::Center);
+            y += step;
+            u.text(&score_txt, cx, y, ts, pal.ink, Align::Center);
+            u.text("SCORE", cx, y + 15.0, cap_sz, pal.ink_dim, Align::Center);
             // Vertical oil gauge.
-            let gw = 14.0;
-            let gtop = y;
-            let gbot = lay.mute.y - 26.0;
-            let gh = (gbot - gtop).max(30.0);
-            draw_rectangle(cx - gw / 2.0, gtop, gw, gh, Color::new(0.1, 0.12, 0.18, 1.0));
+            let gw = 16.0;
+            let gtop = y + 27.0;
+            let gbot = lay.mute.y - 25.0;
+            let gh = (gbot - gtop).max(24.0);
+            draw_rectangle(cx - gw / 2.0, gtop, gw, gh, pal.gauge_bg);
             draw_rectangle(cx - gw / 2.0, gtop + gh * (1.0 - oil_frac), gw, gh * oil_frac, oil_col);
-            draw_rectangle_lines(cx - gw / 2.0, gtop, gw, gh, 1.5, Color::new(0.95, 0.78, 0.40, 0.7));
-            u.text("OIL", cx, gbot + 11.0, 12.0, INK_DIM, Align::Center);
+            draw_rectangle_lines(cx - gw / 2.0, gtop, gw, gh, 1.5, pal.gauge_edge);
+            u.text("OIL", cx, gbot + 13.0, cap_sz.max(19.0), pal.ink_dim, Align::Center);
             u.buttons.push(("oil".to_string(), Rect::new(cx - gw / 2.0, gtop, gw, gh)));
         } else {
-            let row_cy = 6.0 + 22.0 * k;
-            let mid_l = lay.pause.right() + 8.0;
-            let mid_r = lay.mute.x - 8.0;
+            // ProggyClean cap-height is ~0.44 * nominal size: nominal 28-30 px renders
+            // at ~12.5-13.2 CSS px ink height on desktop/tablet, and ~20-22 px renders
+            // at ~10 CSS px ink height on phone.
+            let big_hud = sw >= 760.0 && sh >= 700.0;
+            let mid_l = lay.pause.right() + 6.0;
+            let mid_r = lay.mute.x - 6.0;
             let slot = (mid_r - mid_l) / 4.0;
-            let ts = (17.0 * k).min(slot * 0.26);
+            let ts = if big_hud { 32.0 } else { (22.0 * k).min(slot * 0.36).max(20.0) };
+            let cap_sz = if big_hud {
+                28.5
+            } else {
+                (20.5 * k).clamp(19.5, 23.0).min(slot * 0.32)
+            };
+            let val_cy = if big_hud { 24.0 } else { 19.0 * k };
+            let lbl_cy = if big_hud { 52.0 } else { 42.0 * k };
             let x = |i: f32| mid_l + slot * (i + 0.5);
-            u.text(&night_txt, x(0.0), row_cy, ts, GOLD, Align::Center);
-            ui::icon_boat(x(1.0) - ts * 1.1, row_cy, ts * 1.15, home_col);
-            u.text(&home_txt, x(1.0) - ts * 0.4, row_cy, ts, home_col, Align::Left);
-            ui::icon_wreck(x(2.0) - ts * 1.0, row_cy, ts * 0.9, RED);
-            u.text(&wreck_txt, x(2.0) - ts * 0.3, row_cy, ts, wcol, Align::Left);
-            u.text(&score_txt, x(3.0), row_cy, ts, INK_DIM, Align::Center);
-            // Oil gauge row.
-            let gy = lay.hud.h - 18.0;
-            let gx = mid_l + 34.0;
-            let gw = (mid_r - gx - 40.0).max(40.0);
-            u.text("OIL", mid_l, gy + 6.0, 12.0, INK_DIM, Align::Left);
-            draw_rectangle(gx, gy, gw, 12.0, Color::new(0.1, 0.12, 0.18, 1.0));
-            draw_rectangle(gx, gy, gw * oil_frac, 12.0, oil_col);
-            draw_rectangle_lines(gx, gy, gw, 12.0, 1.5, Color::new(0.95, 0.78, 0.40, 0.7));
-            u.text(&format!("{:.0}%", oil_frac * 100.0), gx + gw + 6.0, gy + 6.0, 12.0, INK, Align::Left);
-            u.buttons.push(("oil".to_string(), Rect::new(gx, gy, gw, 12.0)));
+
+            u.text(&night_txt, x(0.0), val_cy, ts, pal.gold, Align::Center);
+            u.text(night_cap, x(0.0), lbl_cy, cap_sz, pal.ink_dim, Align::Center);
+
+            let hw = u.text_size(&home_txt, ts).x;
+            let h_ic = (ts * 0.62).min(18.0);
+            let hx0 = x(1.0) - (h_ic + 6.0 + hw) / 2.0;
+            ui::icon_boat(hx0 + h_ic * 0.45, val_cy, h_ic, home_col);
+            u.text(&home_txt, hx0 + h_ic + 6.0, val_cy, ts, home_col, Align::Left);
+            u.text("HOME", x(1.0), lbl_cy, cap_sz, pal.ink_dim, Align::Center);
+
+            let ww = u.text_size(&wreck_txt, ts).x;
+            let w_ic = (ts * 0.54).min(16.0);
+            let wx0 = x(2.0) - (w_ic + 6.0 + ww) / 2.0;
+            ui::icon_wreck(wx0 + w_ic * 0.45, val_cy, w_ic, pal.red);
+            u.text(&wreck_txt, wx0 + w_ic + 6.0, val_cy, ts, wcol, Align::Left);
+            u.text("WRECKS", x(2.0), lbl_cy, cap_sz, pal.ink_dim, Align::Center);
+
+            u.text(&score_txt, x(3.0), val_cy, ts, pal.ink, Align::Center);
+            u.text("SCORE", x(3.0), lbl_cy, cap_sz, pal.ink_dim, Align::Center);
+
+            // Oil gauge row: dynamically measured OIL & % labels so nothing ever overlaps.
+            let oil_sz = if big_hud { 29.5 } else { (21.5 * k).clamp(20.5, 24.0) };
+            let gh = if big_hud { 18.0 } else { (13.0 * k).round() };
+            let gy_cy = lay.hud.h - if big_hud { 23.0 } else { 18.0 * k };
+            let gy = (gy_cy - gh / 2.0).round();
+            let pct_txt = format!("{:.0}%", oil_frac * 100.0);
+            let oil_w = u.text_size("OIL", oil_sz).x;
+            let pct_w = u.text_size("100%", oil_sz).x;
+            let gx = (mid_l + oil_w + 10.0 * k).round();
+            let gw = (mid_r - pct_w - 10.0 * k - gx).max(40.0).round();
+            u.text("OIL", mid_l, gy_cy, oil_sz, pal.ink_dim, Align::Left);
+            draw_rectangle(gx, gy, gw, gh, pal.gauge_bg);
+            draw_rectangle(gx, gy, gw * oil_frac, gh, oil_col);
+            draw_rectangle_lines(gx, gy, gw, gh, 1.5, pal.gauge_edge);
+            u.text(&pct_txt, mid_r, gy_cy, oil_sz, pal.ink, Align::Right);
+            u.buttons.push(("oil".to_string(), Rect::new(gx, gy, gw, gh)));
         }
 
         // Controls: big beam-mode toggle, lamp, foghorn, lens.
@@ -1358,7 +1501,7 @@ impl App {
         };
         let mode_cap = match w.mode {
             BeamMode::Narrow => "far · cheap",
-            BeamMode::Wide => "wide · 2x oil",
+            BeamMode::Wide => "wide · costly",
         };
         if Self::toggle_button(u, "mode", lay.mode, mode_lbl, mode_cap, w.mode == BeamMode::Wide, true) && playing {
             *action = Some(ACT_MODE);
@@ -1378,24 +1521,28 @@ impl App {
         }
     }
 
-    /// A control button with a big label and a small caption; `on` lights it up.
+    /// A control button with a big label and a legible caption; `on` lights it up.
     fn toggle_button(u: &mut Ui, id: &str, r: Rect, label: &str, caption: &str, on: bool, big: bool) -> bool {
         let clicked = u.button_frame(id, r);
+        let pal = u.pal();
         if on {
-            draw_rectangle(r.x + 3.0, r.y + 3.0, r.w - 6.0, r.h - 6.0, Color::new(1.0, 0.78, 0.3, 0.25));
+            draw_rectangle(r.x + 3.0, r.y + 3.0, r.w - 6.0, r.h - 6.0, pal.btn_on);
         }
-        let ls = if big { (r.h * 0.34).min(22.0 * u.k) } else { (r.h * 0.26).min(15.0 * u.k) };
-        let ls = ls.min((r.w - 8.0) / (u.text_size(label, 10.0).x / 10.0).max(0.5));
-        u.text(label, r.x + r.w / 2.0, r.y + r.h * 0.42, ls, if on { GOLD } else { INK }, Align::Center);
-        let cs = (r.h * 0.2).clamp(11.0, 13.0).min((r.w - 6.0) / (u.text_size(caption, 10.0).x / 10.0).max(0.5));
-        u.text(caption, r.x + r.w / 2.0, r.y + r.h * 0.76, cs, INK_DIM, Align::Center);
+        let ls = if big { (r.h * 0.38).min(38.0) } else { (r.h * 0.34).min(32.0) };
+        let ls = ls.min((r.w - 10.0) / (u.text_size(label, 10.0).x / 10.0).max(0.5));
+        u.text(label, r.x + r.w / 2.0, r.y + r.h * 0.35, ls, if on { pal.gold } else { pal.ink }, Align::Center);
+        let cs = (r.h * 0.32)
+            .clamp(19.5, 30.0)
+            .min((r.w - 8.0) / (u.text_size(caption, 10.0).x / 10.0).max(0.5));
+        u.text(caption, r.x + r.w / 2.0, r.y + r.h * 0.74, cs, pal.ink_dim, Align::Center);
         clicked
     }
 
     fn draw_pause(&mut self, p: &Play, field: Rect, k: f32, action: &mut Option<i32>) {
         let muted = self.audio.muted;
         let u = &mut self.ui;
-        draw_rectangle(field.x, field.y, field.w, field.h, Color::new(0.0, 0.0, 0.0, 0.45));
+        let pal = u.pal();
+        draw_rectangle(field.x, field.y, field.w, field.h, pal.scrim);
         let pw = (field.w - 32.0).min(300.0 * k);
         let mut bh = 50.0 * k;
         let mut gap = 10.0 * k;
@@ -1406,7 +1553,7 @@ impl App {
         let ph = 60.0 * k + 4.0 * (bh + gap) + gap;
         let r = Rect::new(field.center().x - pw / 2.0, field.y + (field.h - ph) / 2.0, pw, ph);
         u.panel(r);
-        u.text_shadow("Paused", r.x + pw / 2.0, r.y + 32.0 * k, 24.0 * k, GOLD, Align::Center);
+        u.text_shadow("Paused", r.x + pw / 2.0, r.y + 32.0 * k, 24.0 * k, pal.gold, Align::Center);
         let bx = r.x + 16.0 * k;
         let bw = pw - 32.0 * k;
         let mut y = r.y + 60.0 * k;
@@ -1429,12 +1576,13 @@ impl App {
 
     fn draw_upgrade(&mut self, p: &Play, field: Rect, k: f32) -> Option<usize> {
         let u = &mut self.ui;
+        let pal = u.pal();
         let w = &p.world;
-        draw_rectangle(field.x, field.y, field.w, field.h, Color::new(0.0, 0.0, 0.0, 0.5));
+        draw_rectangle(field.x, field.y, field.w, field.h, pal.scrim);
         let wide = field.w > field.h * 1.3;
-        let pw = (field.w - 20.0).min(if wide { 640.0 * k } else { 380.0 * k });
+        let pw = (field.w - 20.0).min(if wide { 660.0 * k } else { 390.0 * k });
         let n = p.offers.len().max(1) as f32;
-        let card_h = if wide { (field.h - 150.0 * k).clamp(80.0, 130.0 * k) } else { (64.0 * k).max(56.0) };
+        let card_h = if wide { (field.h - 150.0 * k).clamp(80.0, 130.0 * k) } else { (66.0 * k).max(58.0) };
         let gap = 10.0 * k;
         let ph = if wide { 100.0 * k + card_h + 20.0 * k } else { 100.0 * k + n * (card_h + gap) + 10.0 * k };
         let ph = ph.min(field.h - 8.0);
@@ -1442,11 +1590,11 @@ impl App {
         u.panel(r);
         let cx = r.center().x;
         let head = format!("Night {} safe!", w.night.number);
-        u.text_shadow(&head, cx, r.y + 26.0 * k, 24.0 * k, GOLD, Align::Center);
+        u.text_shadow(&head, cx, r.y + 26.0 * k, 24.0 * k, pal.gold, Align::Center);
         let line = format!("{} home · {} wrecks · {} pts", w.home, w.wrecks, p.total_score());
-        let ls = (14.0 * k).min((pw - 20.0) / (u.text_size(&line, 10.0).x / 10.0));
-        u.text(&line, cx, r.y + 52.0 * k, ls, INK, Align::Center);
-        u.text("Pick a keeper upgrade", cx, r.y + 76.0 * k, 14.0 * k, INK_DIM, Align::Center);
+        let ls = (15.0 * k).min((pw - 20.0) / (u.text_size(&line, 10.0).x / 10.0));
+        u.text(&line, cx, r.y + 52.0 * k, ls, pal.ink, Align::Center);
+        u.text("Pick a keeper upgrade", cx, r.y + 76.0 * k, 15.0 * k, pal.ink_dim, Align::Center);
         let mut pick = None;
         let top = r.y + 92.0 * k;
         for (i, up) in p.offers.iter().enumerate() {
@@ -1459,10 +1607,10 @@ impl App {
             if u.button_frame(&format!("up{i}"), cr) {
                 pick = Some(i);
             }
-            let ts = (16.0 * k).min((cr.w - 12.0) / (u.text_size(up.title(), 10.0).x / 10.0));
-            let ds = (12.5 * k).min((cr.w - 12.0) / (u.text_size(up.desc(), 10.0).x / 10.0)).max(9.0);
-            u.text(up.title(), cr.center().x, cr.y + cr.h * 0.36, ts, GOLD, Align::Center);
-            u.text(up.desc(), cr.center().x, cr.y + cr.h * 0.68, ds, INK, Align::Center);
+            let ts = (17.0 * k).min((cr.w - 12.0) / (u.text_size(up.title(), 10.0).x / 10.0));
+            let ds = (14.5 * k).min((cr.w - 12.0) / (u.text_size(up.desc(), 10.0).x / 10.0)).max(11.0);
+            u.text(up.title(), cr.center().x, cr.y + cr.h * 0.36, ts, pal.gold, Align::Center);
+            u.text(up.desc(), cr.center().x, cr.y + cr.h * 0.68, ds, pal.ink, Align::Center);
             if is_key_pressed([KeyCode::Key1, KeyCode::Key2, KeyCode::Key3][i.min(2)]) {
                 pick = Some(i);
             }
@@ -1474,10 +1622,12 @@ impl App {
         let best = self.best;
         let daily_best = self.daily_best.clone();
         let u = &mut self.ui;
+        let pal = u.pal();
+        let light_mode = u.light_mode;
         let w = &p.world;
-        draw_rectangle(field.x, field.y, field.w, field.h, Color::new(0.0, 0.0, 0.0, 0.5));
-        let pw = (field.w - 24.0).min(380.0 * k);
-        let ph = (240.0 * k).min(field.h - 12.0);
+        draw_rectangle(field.x, field.y, field.w, field.h, pal.scrim);
+        let pw = (field.w - 24.0).min(390.0 * k);
+        let ph = (244.0 * k).min(field.h - 12.0);
         let r = Rect::new(field.center().x - pw / 2.0, field.y + (field.h - ph) / 2.0, pw, ph);
         u.panel(r);
         let cx = r.center().x;
@@ -1488,7 +1638,7 @@ impl App {
                 let head = if won { "Daily Storm safe!" } else { "Lost in the storm" };
                 let l1 = format!("Daily Storm · {date} · {}", daily::format_time(w.time));
                 let l2 = daily::result_summary(w.home, w.night.goal, p.new_best, daily_best.as_ref());
-                (head.to_string(), if won { GOLD } else { RED }, l1, l2)
+                (head.to_string(), if won { pal.gold } else { pal.red }, l1, l2)
             }
             Mode::Run => {
                 let nights_won = p.night_results.iter().filter(|&&x| x).count();
@@ -1503,27 +1653,29 @@ impl App {
                     (false, Some(b)) => format!("{why} · best {}", b.score),
                     _ => why.to_string(),
                 };
-                (head, if p.victory { GOLD } else { RED }, l1, l2)
+                (head, if p.victory { pal.gold } else { pal.red }, l1, l2)
             }
         };
         u.text_shadow(&head, cx, r.y + ph * 0.13, fit(u, &head, 24.0 * k), hcol, Align::Center);
         if matches!(p.mode, Mode::Daily { .. }) {
-            ui::stars_row(cx, r.y + ph * 0.3, (13.0 * k).min(ph * 0.06), w.stars());
+            ui::stars_row(cx, r.y + ph * 0.3, (13.0 * k).min(ph * 0.06), w.stars(), light_mode);
         } else {
             // One moon per night: gold = kept, red = lost, grey = not reached.
             let step = 26.0 * k;
+            let won_dot = if light_mode { Color::new(0.84, 0.52, 0.03, 1.0) } else { GOLD };
+            let off_dot = if light_mode { Color::new(0.72, 0.78, 0.86, 1.0) } else { Color::new(0.25, 0.28, 0.35, 1.0) };
             for i in 0..RUN_NIGHTS {
                 let x = cx + (i as f32 - 2.0) * step;
                 let c = match p.night_results.get(i) {
-                    Some(true) => GOLD,
-                    Some(false) => RED,
-                    None => Color::new(0.25, 0.28, 0.35, 1.0),
+                    Some(true) => won_dot,
+                    Some(false) => pal.red,
+                    None => off_dot,
                 };
                 draw_circle(x, r.y + ph * 0.3, 8.0 * k, c);
             }
         }
-        u.text(&l1, cx, r.y + ph * 0.46, fit(u, &l1, 15.0 * k), INK, Align::Center);
-        u.text(&l2, cx, r.y + ph * 0.58, fit(u, &l2, 13.0 * k), INK_DIM, Align::Center);
+        u.text(&l1, cx, r.y + ph * 0.46, fit(u, &l1, 16.0 * k), pal.ink, Align::Center);
+        u.text(&l2, cx, r.y + ph * 0.58, fit(u, &l2, 14.5 * k), pal.ink_dim, Align::Center);
         let gap = 8.0 * k;
         let bh = (50.0 * k).min(ph * 0.24).max(44.0);
         let bw = (pw - 32.0 * k - gap * 2.0) / 3.0;
@@ -1547,7 +1699,18 @@ impl App {
     }
 }
 
-fn draw_world(r: &mut Renderer, world: &World, fx: &Effects, view: &View, time: f32, rings: bool, dim: f32) {
+#[allow(clippy::too_many_arguments)]
+fn draw_world(
+    r: &mut Renderer,
+    world: &World,
+    fx: &Effects,
+    view: &View,
+    time: f32,
+    rings: bool,
+    dim: f32,
+    light_mode: bool,
+    field_top_px: f32,
+) {
     let light = LightParams {
         beam_angle: world.beam_angle,
         half_width: world.beam_half(),
@@ -1560,8 +1723,15 @@ fn draw_world(r: &mut Renderer, world: &World, fx: &Effects, view: &View, time: 
         dim,
         calm: 0.0,
         lens: world.lens_angle.filter(|_| world.oil > 0.0),
+        light_mode,
+        field_top_px,
     };
-    r.frame(view, &light, || render::draw_world_lit(world, fx, view, time, rings), || render::draw_world_dark(world, fx, view, time, rings));
+    r.frame(
+        view,
+        &light,
+        || render::draw_world_lit(world, fx, view, time, rings, light_mode),
+        || render::draw_world_dark(world, fx, view, time, rings, light_mode),
+    );
 }
 
 #[macroquad::main(window_conf)]

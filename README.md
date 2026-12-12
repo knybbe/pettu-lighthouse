@@ -1,6 +1,6 @@
 # Pettu Lighthouse
 
-A small pixel-art browser game (v0.2.0, Preview). You keep the lighthouse on
+A small pixel-art browser game (v0.2.1, Preview). You keep the lighthouse on
 Pettu island in the Särkisalo archipelago, Finland. Fishing boats come in from
 the sea edge and need to reach the harbour below the lighthouse through
 channels lined with rocks. Tap a boat and the beam swings onto it and follows
@@ -33,10 +33,10 @@ Play: https://knybbe.github.io/pettu-lighthouse/
   saved in `localStorage` (`pettu-lighthouse-run-v2`). Share works on the
   run-over and victory panels.
 - **Daily Storm**: one deterministic night seeded from the UTC date (4
-  channels, 3 fog banks, lightning, 7 boats). It's the same for everyone that
-  day, today's best is saved and you can Share it (`?daily` opens it
-  directly). We kept it as a single night instead of a mini-run so it stays a
-  quick one-sitting challenge with a comparable result.
+  channels, 2 fog banks, lightning, 7 boats, 4 wrecks allowed). It's the same
+  for everyone that day, today's best is saved and you can Share it (`?daily`
+  opens it directly). We kept it as a single night instead of a mini-run so it
+  stays a quick one-sitting challenge with a comparable result.
 
 ## Controls
 

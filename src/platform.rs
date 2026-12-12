@@ -36,6 +36,10 @@ mod imp {
         unsafe { pettu_coarse_pointer() != 0 }
     }
 
+    pub fn light_mode() -> bool {
+        unsafe { pettu_light_mode() != 0 }
+    }
+
     pub fn take_actions() -> Vec<(i32, i32)> {
         PENDING_ACTIONS
             .lock()
@@ -54,6 +58,7 @@ mod imp {
         fn pettu_ready();
         fn pettu_sync(ptr: *const u8, len: u32);
         fn pettu_coarse_pointer() -> i32;
+        fn pettu_light_mode() -> i32;
     }
 
     /// Lets the JS plugin loader verify the plugin is used by this crate.
@@ -167,6 +172,13 @@ mod imp {
     pub fn coarse_pointer() -> bool {
         false
     }
+
+    pub fn light_mode() -> bool {
+        query_str("theme").is_some_and(|s| s.trim().eq_ignore_ascii_case("light"))
+    }
 }
 
-pub use imp::{coarse_pointer, focused, log, query_int, query_str, ready, share, store_get, store_set, sync, take_actions};
+pub use imp::{
+    coarse_pointer, focused, light_mode, log, query_int, query_str, ready, share, store_get, store_set, sync,
+    take_actions,
+};

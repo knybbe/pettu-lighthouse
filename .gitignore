@@ -3,5 +3,6 @@ site/
 node_modules/
 tests/e2e/shots/
 tests/e2e/test-results/
+shots-*/
 notes/*.log
 notes/*.pid

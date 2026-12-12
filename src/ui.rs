@@ -1,20 +1,84 @@
-//! Screen-space UI helpers: crisp text, pixel-style buttons and icons.
+//! Screen-space UI helpers: crisp text, pixel-style buttons, icons and
+//! light/dark theme palettes (WCAG AA contrast in both schemes).
 //! All coordinates are logical (CSS) pixels.
 
 use macroquad::prelude::*;
 
-pub const INK: Color = Color::new(0.95, 0.93, 0.86, 1.0);
-pub const INK_DIM: Color = Color::new(0.70, 0.74, 0.80, 1.0);
 pub const GOLD: Color = Color::new(1.0, 0.82, 0.38, 1.0);
-pub const PANEL: Color = Color::new(0.04, 0.07, 0.13, 0.92);
-pub const PANEL_EDGE: Color = Color::new(0.95, 0.78, 0.40, 1.0);
-pub const BTN: Color = Color::new(0.09, 0.14, 0.24, 0.95);
-pub const BTN_HOT: Color = Color::new(0.14, 0.24, 0.39, 1.0);
-/// Yearly Labs dark-mode primary sky-blue accent (`hsl(198, 93.2%, 59.6%)`).
-pub const ACCENT: Color = Color::new(0.22, 0.74, 0.97, 1.0);
-pub const ACCENT_INK: Color = Color::new(0.03, 0.055, 0.10, 1.0);
-pub const ACCENT_HOT: Color = Color::new(0.49, 0.83, 0.99, 1.0);
 pub const RED: Color = Color::new(1.0, 0.36, 0.30, 1.0);
+
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub ink: Color,
+    pub ink_dim: Color,
+    pub gold: Color,
+    pub red: Color,
+    pub bar: Color,
+    pub bar_edge: Color,
+    pub panel: Color,
+    pub panel_edge: Color,
+    pub btn: Color,
+    pub btn_hot: Color,
+    pub btn_edge: Color,
+    pub btn_on: Color,
+    pub accent: Color,
+    pub accent_ink: Color,
+    pub accent_hot: Color,
+    pub pill_fill: Color,
+    pub band: Color,
+    pub gauge_bg: Color,
+    pub gauge_edge: Color,
+    pub oil: Color,
+    pub scrim: Color,
+}
+
+pub const DARK_PAL: Palette = Palette {
+    ink: Color::new(0.95, 0.93, 0.86, 1.0),
+    ink_dim: Color::new(0.74, 0.79, 0.86, 1.0),
+    gold: GOLD,
+    red: RED,
+    bar: Color::new(0.01, 0.025, 0.06, 0.86),
+    bar_edge: Color::new(0.95, 0.78, 0.40, 0.38),
+    panel: Color::new(0.04, 0.07, 0.13, 0.93),
+    panel_edge: Color::new(0.95, 0.78, 0.40, 1.0),
+    btn: Color::new(0.09, 0.14, 0.24, 0.95),
+    btn_hot: Color::new(0.14, 0.24, 0.39, 1.0),
+    btn_edge: Color::new(0.34, 0.54, 0.74, 0.88),
+    btn_on: Color::new(1.0, 0.78, 0.30, 0.25),
+    accent: Color::new(0.22, 0.74, 0.97, 1.0),
+    accent_ink: Color::new(0.03, 0.055, 0.10, 1.0),
+    accent_hot: Color::new(0.49, 0.83, 0.99, 1.0),
+    pill_fill: Color::new(0.05, 0.11, 0.20, 0.95),
+    band: Color::new(0.0, 0.02, 0.06, 0.68),
+    gauge_bg: Color::new(0.10, 0.12, 0.18, 1.0),
+    gauge_edge: Color::new(0.95, 0.78, 0.40, 0.72),
+    oil: Color::new(1.0, 0.78, 0.30, 1.0),
+    scrim: Color::new(0.0, 0.0, 0.0, 0.48),
+};
+
+pub const LIGHT_PAL: Palette = Palette {
+    ink: Color::new(0.04, 0.10, 0.18, 1.0),
+    ink_dim: Color::new(0.15, 0.24, 0.36, 1.0),
+    gold: Color::new(0.48, 0.27, 0.01, 1.0),
+    red: Color::new(0.68, 0.10, 0.10, 1.0),
+    bar: Color::new(0.93, 0.965, 1.0, 0.95),
+    bar_edge: Color::new(0.16, 0.42, 0.62, 0.78),
+    panel: Color::new(0.965, 0.985, 1.0, 0.98),
+    panel_edge: Color::new(0.02, 0.36, 0.55, 1.0),
+    btn: Color::new(0.86, 0.92, 0.98, 0.98),
+    btn_hot: Color::new(0.77, 0.86, 0.97, 1.0),
+    btn_edge: Color::new(0.22, 0.45, 0.66, 0.92),
+    btn_on: Color::new(0.99, 0.89, 0.62, 0.95),
+    accent: Color::new(0.01, 0.36, 0.55, 1.0),
+    accent_ink: Color::new(1.0, 1.0, 1.0, 1.0),
+    accent_hot: Color::new(0.01, 0.27, 0.43, 1.0),
+    pill_fill: Color::new(0.90, 0.95, 1.0, 0.97),
+    band: Color::new(0.94, 0.97, 1.0, 0.90),
+    gauge_bg: Color::new(0.75, 0.83, 0.91, 1.0),
+    gauge_edge: Color::new(0.20, 0.42, 0.60, 0.92),
+    oil: Color::new(0.88, 0.54, 0.05, 1.0),
+    scrim: Color::new(0.05, 0.14, 0.24, 0.34),
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Align {
@@ -38,6 +102,7 @@ pub struct Pointer {
 pub struct Ui {
     pub dpi: f32,
     pub k: f32,
+    pub light_mode: bool,
     pub p: Pointer,
     /// Fixed set of font sizes warmed once before any text is drawn so
     /// macroquad's glyph atlas never resizes or deletes its texture mid-run.
@@ -51,11 +116,27 @@ pub struct Ui {
 
 /// Characters pre-rasterised for every font size in use.
 const GLYPHS: &str = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~äöåÄÖÅ·";
-const FONT_SIZES: [u16; 4] = [16, 24, 36, 56];
+const FONT_SIZES: [u16; 6] = [16, 20, 24, 30, 38, 56];
 
 impl Ui {
     pub fn new(p: Pointer) -> Ui {
-        Ui { dpi: 1.0, k: 1.0, p, warmed: Vec::new(), warmed_dpi: 0.0, buttons: Vec::new() }
+        Ui {
+            dpi: 1.0,
+            k: 1.0,
+            light_mode: false,
+            p,
+            warmed: Vec::new(),
+            warmed_dpi: 0.0,
+            buttons: Vec::new(),
+        }
+    }
+
+    pub fn pal(&self) -> Palette {
+        if self.light_mode {
+            LIGHT_PAL
+        } else {
+            DARK_PAL
+        }
     }
 
     /// Pre-rasterise the fixed glyph sizes once at startup before any text is
@@ -126,17 +207,24 @@ impl Ui {
 
     pub fn text_shadow(&self, s: &str, x: f32, cy: f32, size: f32, color: Color, align: Align) {
         let o = (size / 14.0).max(1.0);
-        self.text(s, x + o, cy + o, size, Color::new(0.0, 0.0, 0.0, 0.75 * color.a), align);
+        let dark_ink = color.r + color.g + color.b < 1.3;
+        let sh = if self.light_mode && dark_ink {
+            Color::new(1.0, 1.0, 1.0, 0.70 * color.a)
+        } else {
+            Color::new(0.0, 0.0, 0.0, 0.75 * color.a)
+        };
+        self.text(s, x + o, cy + o, size, sh, align);
         self.text(s, x, cy, size, color, align);
     }
 
     pub fn panel(&self, r: Rect) {
+        let pal = self.pal();
         let b = 2.0 * self.k;
-        draw_rectangle(r.x, r.y, r.w, r.h, PANEL);
-        draw_rectangle_lines(r.x, r.y, r.w, r.h, b, PANEL_EDGE);
+        draw_rectangle(r.x, r.y, r.w, r.h, pal.panel);
+        draw_rectangle_lines(r.x, r.y, r.w, r.h, b, pal.panel_edge);
         // Pixel corner notches.
         for (cx, cy) in [(r.x, r.y), (r.right() - b, r.y), (r.x, r.bottom() - b), (r.right() - b, r.bottom() - b)] {
-            draw_rectangle(cx, cy, b, b, PANEL);
+            draw_rectangle(cx, cy, b, b, pal.panel);
         }
     }
 
@@ -146,6 +234,7 @@ impl Ui {
 
     /// Press-and-release-inside button. Returns true when activated.
     pub fn button_frame(&mut self, id: &str, r: Rect) -> bool {
+        let pal = self.pal();
         self.buttons.push((id.to_string(), r));
         let hot = self.hot(r);
         let pressed_inside = self.p.press_at.is_some_and(|s| r.contains(s));
@@ -154,22 +243,30 @@ impl Ui {
         }
         let active = pressed_inside && self.p.down;
         let b = (2.0 * self.k).round();
-        let fill = if active || (hot && !self.p.down) { BTN_HOT } else { BTN };
+        let fill = if active || (hot && !self.p.down) { pal.btn_hot } else { pal.btn };
         draw_rectangle(r.x, r.y, r.w, r.h, fill);
-        let edge = if active { GOLD } else if hot { ACCENT } else { Color::new(0.32, 0.52, 0.72, 0.85) };
+        let edge = if active {
+            pal.gold
+        } else if hot {
+            pal.accent
+        } else {
+            pal.btn_edge
+        };
         draw_rectangle_lines(r.x, r.y, r.w, r.h, b, edge);
         self.p.released && hot && pressed_inside
     }
 
     pub fn button(&mut self, id: &str, r: Rect, label: &str) -> bool {
         let clicked = self.button_frame(id, r);
+        let pal = self.pal();
         let size = (r.h * 0.42).min(22.0 * self.k);
-        self.text(label, r.x + r.w / 2.0, r.y + r.h / 2.0, size, INK, Align::Center);
+        self.text(label, r.x + r.w / 2.0, r.y + r.h / 2.0, size, pal.ink, Align::Center);
         clicked
     }
 
-    /// Accent-styled primary button using the Yearly Labs sky-blue primary token.
+    /// Accent-styled primary button using the Yearly Labs primary token.
     pub fn button_primary(&mut self, id: &str, r: Rect, label: &str) -> bool {
+        let pal = self.pal();
         self.buttons.push((id.to_string(), r));
         let hot = self.hot(r);
         let pressed_inside = self.p.press_at.is_some_and(|s| r.contains(s));
@@ -178,18 +275,19 @@ impl Ui {
         }
         let active = pressed_inside && self.p.down;
         let b = (2.0 * self.k).round();
-        let fill = if active || (hot && !self.p.down) { ACCENT_HOT } else { ACCENT };
+        let fill = if active || (hot && !self.p.down) { pal.accent_hot } else { pal.accent };
         draw_rectangle(r.x, r.y, r.w, r.h, fill);
-        draw_rectangle_lines(r.x, r.y, r.w, r.h, b, if active { GOLD } else { ACCENT_HOT });
+        draw_rectangle_lines(r.x, r.y, r.w, r.h, b, if active { pal.gold } else { pal.accent_hot });
         let max_w = (r.w - 14.0).max(20.0);
         let base = (self.text_size(label, 10.0).x / 10.0).max(0.5);
-        let size = (r.h * 0.42).min(20.0 * self.k).min(max_w / base).max(11.0);
-        self.text(label, r.x + r.w / 2.0, r.y + r.h / 2.0, size, ACCENT_INK, Align::Center);
+        let size = (r.h * 0.42).min(20.0 * self.k).min(max_w / base).max(12.0);
+        self.text(label, r.x + r.w / 2.0, r.y + r.h / 2.0, size, pal.accent_ink, Align::Center);
         self.p.released && hot && pressed_inside
     }
 
-    /// Small sky-blue pill badge (e.g. "PREVIEW") drawn at `(x, cy)` with alignment.
+    /// Small accent pill badge (e.g. "PREVIEW") drawn at `(x, cy)` with alignment.
     pub fn pill(&self, label: &str, x: f32, cy: f32, size: f32, align: Align) -> Rect {
+        let pal = self.pal();
         let tw = self.text_size(label, size).x;
         let px = size * 0.65;
         let h = (size * 1.65).round();
@@ -202,28 +300,61 @@ impl Ui {
         let ry = (cy - h / 2.0).round();
         let r = h * 0.5;
         let mid_w = (w - h).max(0.0);
-        // Outer accent border (seamless rounded pill), then inner dark fill.
-        draw_circle(rx + r, ry + r, r, ACCENT);
-        draw_circle(rx + w - r, ry + r, r, ACCENT);
-        draw_rectangle(rx + r, ry, mid_w, h, ACCENT);
+        draw_circle(rx + r, ry + r, r, pal.accent);
+        draw_circle(rx + w - r, ry + r, r, pal.accent);
+        draw_rectangle(rx + r, ry, mid_w, h, pal.accent);
         let b = 1.5;
         let ir = (r - b).max(1.0);
-        let fill = Color::new(0.05, 0.11, 0.20, 0.95);
+        let fill = pal.pill_fill;
         draw_circle(rx + r, ry + r, ir, fill);
         draw_circle(rx + w - r, ry + r, ir, fill);
         draw_rectangle(rx + r, ry + b, mid_w, (h - b * 2.0).max(1.0), fill);
-        self.text(label, rx + w / 2.0, cy, size, ACCENT, Align::Center);
+        self.text(label, rx + w / 2.0, cy, size, pal.accent, Align::Center);
         Rect::new(rx, ry, w, h)
     }
 }
 
-/// Keyboard focus ring: a slight light fill plus a 3 px bright outline with a
-/// dark halo, so it reads on dark buttons, sky-blue buttons and bright sea.
-pub fn focus_ring(r: Rect) {
-    draw_rectangle(r.x, r.y, r.w, r.h, Color::new(1.0, 1.0, 1.0, 0.16));
+/// Keyboard focus ring: high-contrast dual outline so it reads on dark panels,
+/// light panels, sky-blue buttons and bright or dark sea.
+pub fn focus_ring(r: Rect, light_mode: bool) {
     let o = 3.0;
-    draw_rectangle_lines(r.x - o - 2.0, r.y - o - 2.0, r.w + (o + 2.0) * 2.0, r.h + (o + 2.0) * 2.0, 2.0, Color::new(0.0, 0.02, 0.06, 0.95));
-    draw_rectangle_lines(r.x - o, r.y - o, r.w + o * 2.0, r.h + o * 2.0, 3.0, Color::new(1.0, 0.98, 0.9, 1.0));
+    if light_mode {
+        draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.01, 0.30, 0.58, 0.14));
+        draw_rectangle_lines(
+            r.x - o - 2.0,
+            r.y - o - 2.0,
+            r.w + (o + 2.0) * 2.0,
+            r.h + (o + 2.0) * 2.0,
+            2.0,
+            Color::new(1.0, 1.0, 1.0, 0.96),
+        );
+        draw_rectangle_lines(
+            r.x - o,
+            r.y - o,
+            r.w + o * 2.0,
+            r.h + o * 2.0,
+            3.0,
+            Color::new(0.01, 0.24, 0.48, 1.0),
+        );
+    } else {
+        draw_rectangle(r.x, r.y, r.w, r.h, Color::new(1.0, 1.0, 1.0, 0.16));
+        draw_rectangle_lines(
+            r.x - o - 2.0,
+            r.y - o - 2.0,
+            r.w + (o + 2.0) * 2.0,
+            r.h + (o + 2.0) * 2.0,
+            2.0,
+            Color::new(0.0, 0.02, 0.06, 0.95),
+        );
+        draw_rectangle_lines(
+            r.x - o,
+            r.y - o,
+            r.w + o * 2.0,
+            r.h + o * 2.0,
+            3.0,
+            Color::new(1.0, 0.98, 0.9, 1.0),
+        );
+    }
 }
 
 pub fn icon_pause(r: Rect, c: Color) {
@@ -235,7 +366,7 @@ pub fn icon_pause(r: Rect, c: Color) {
     draw_rectangle(cx + w * 0.6, cy - h / 2.0, w, h, c);
 }
 
-pub fn icon_speaker(r: Rect, c: Color, muted: bool) {
+pub fn icon_speaker(r: Rect, c: Color, muted: bool, red: Color) {
     let s = r.w.min(r.h) * 0.5;
     let cx = r.x + r.w / 2.0 - s * 0.25;
     let cy = r.y + r.h / 2.0;
@@ -246,13 +377,18 @@ pub fn icon_speaker(r: Rect, c: Color, muted: bool) {
         vec2(cx + s * 0.2, cy + s * 0.55),
         c,
     );
-    draw_triangle(vec2(cx - s * 0.25, cy - s * 0.2), vec2(cx + s * 0.2, cy + s * 0.55), vec2(cx - s * 0.25, cy + s * 0.2), c);
+    draw_triangle(
+        vec2(cx - s * 0.25, cy - s * 0.2),
+        vec2(cx + s * 0.2, cy + s * 0.55),
+        vec2(cx - s * 0.25, cy + s * 0.2),
+        c,
+    );
     let t = (s * 0.1).max(1.5);
     if muted {
         let a = vec2(cx + s * 0.4, cy - s * 0.3);
         let b = vec2(cx + s * 0.9, cy + s * 0.3);
-        draw_line(a.x, a.y, b.x, b.y, t, RED);
-        draw_line(a.x, b.y, b.x, a.y, t, RED);
+        draw_line(a.x, a.y, b.x, b.y, t, red);
+        draw_line(a.x, b.y, b.x, a.y, t, red);
     } else {
         draw_line(cx + s * 0.4, cy - s * 0.2, cx + s * 0.4, cy + s * 0.2, t, c);
         draw_line(cx + s * 0.65, cy - s * 0.4, cx + s * 0.65, cy + s * 0.4, t, c);
@@ -261,13 +397,23 @@ pub fn icon_speaker(r: Rect, c: Color, muted: bool) {
 
 /// A small top-down boat glyph.
 pub fn icon_boat(cx: f32, cy: f32, s: f32, c: Color) {
-    draw_rectangle(cx - s * 0.5, cy - s * 0.18, s * 0.8, s * 0.36, c);
-    draw_triangle(vec2(cx + s * 0.3, cy - s * 0.18), vec2(cx + s * 0.55, cy), vec2(cx + s * 0.3, cy + s * 0.18), c);
-    draw_rectangle(cx - s * 0.2, cy - s * 0.1, s * 0.22, s * 0.2, Color::new(0.4, 0.3, 0.2, 1.0));
+    draw_rectangle(cx - s * 0.5, cy - s * 0.2, s * 0.8, s * 0.4, c);
+    draw_triangle(
+        vec2(cx + s * 0.3, cy - s * 0.2),
+        vec2(cx + s * 0.58, cy),
+        vec2(cx + s * 0.3, cy + s * 0.2),
+        c,
+    );
+    let cab = if c.r + c.g + c.b > 1.5 {
+        Color::new(0.25, 0.35, 0.48, 1.0)
+    } else {
+        Color::new(0.92, 0.96, 1.0, 1.0)
+    };
+    draw_rectangle(cx - s * 0.22, cy - s * 0.1, s * 0.24, s * 0.2, cab);
 }
 
 pub fn icon_wreck(cx: f32, cy: f32, s: f32, c: Color) {
-    let t = (s * 0.14).max(1.5);
+    let t = (s * 0.16).max(1.8);
     draw_line(cx - s * 0.4, cy - s * 0.4, cx + s * 0.4, cy + s * 0.4, t, c);
     draw_line(cx - s * 0.4, cy + s * 0.4, cx + s * 0.4, cy - s * 0.4, t, c);
 }
@@ -285,10 +431,16 @@ pub fn icon_star(cx: f32, cy: f32, r: f32, c: Color) {
     }
 }
 
-pub fn stars_row(cx: f32, cy: f32, r: f32, got: u8) {
+pub fn stars_row(cx: f32, cy: f32, r: f32, got: u8, light_mode: bool) {
+    let on = if light_mode { Color::new(0.84, 0.52, 0.03, 1.0) } else { GOLD };
+    let off = if light_mode {
+        Color::new(0.72, 0.78, 0.86, 1.0)
+    } else {
+        Color::new(0.25, 0.28, 0.35, 1.0)
+    };
     for i in 0..3 {
         let x = cx + (i as f32 - 1.0) * r * 2.4;
-        let c = if (i as u8) < got { GOLD } else { Color::new(0.25, 0.28, 0.35, 1.0) };
+        let c = if (i as u8) < got { on } else { off };
         icon_star(x, cy, r, c);
     }
 }

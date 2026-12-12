@@ -1,6 +1,6 @@
 [package]
 name = "pettu-lighthouse"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Lighthouse keeper on Pettu island: tap to guide fishing boats past fog-hidden rocks and ration your lamp oil."
 license-file = "LICENSE"

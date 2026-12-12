@@ -363,7 +363,7 @@ impl World {
         World {
             beam_angle: night.start_angle,
             fog: night.fog.clone(),
-            oil: stats.tank(),
+            oil: stats.tank() + night.oil_bonus,
             stats,
             time: 0.0,
             mode: BeamMode::Narrow,
@@ -409,6 +409,10 @@ impl World {
 
     pub fn glow_radius(&self) -> f32 {
         self.stats.glow()
+    }
+
+    pub fn tank(&self) -> f32 {
+        self.stats.tank() + self.night.oil_bonus
     }
 
     pub fn burn_rate(&self) -> f32 {
@@ -546,7 +550,8 @@ impl World {
 
     /// Seconds until a drifting boat hits something (INFINITY if not within the horizon).
     fn drift_danger(&self, b: &Boat, speed_mul: f32) -> f32 {
-        let v = vec2(b.heading.cos(), b.heading.sin()) * BOAT_SPEED * DARK_SPEED_FACTOR + self.night.current;
+        let boat_v = BOAT_SPEED * self.night.speed_mul * DARK_SPEED_FACTOR;
+        let v = vec2(b.heading.cos(), b.heading.sin()) * boat_v + self.night.current;
         let v = v * speed_mul;
         let mut p = b.pos;
         let step = 0.2;
@@ -691,16 +696,17 @@ impl World {
                 }
             }
             let mut heading = b.heading;
+            let base_speed = BOAT_SPEED * self.night.speed_mul;
             let (speed, drift) = if b.steering() {
                 let to = path[wp] - b.pos;
                 let want = self.avoid(b.pos, to.y.atan2(to.x), 12.0);
                 let diff = wrap_angle(want - heading);
                 let max_turn = BOAT_TURN_RATE * steer * dt;
                 heading = wrap_angle(heading + diff.clamp(-max_turn, max_turn));
-                let s = BOAT_SPEED * (1.0 + 0.1 * (steer - 1.0) / 0.35) * (1.0 - 0.5 * diff.abs() / PI);
+                let s = base_speed * (1.0 + 0.1 * (steer - 1.0) / 0.35) * (1.0 - 0.5 * diff.abs() / PI);
                 (s, current * LIT_CURRENT)
             } else {
-                (BOAT_SPEED * DARK_SPEED_FACTOR, current)
+                (base_speed * DARK_SPEED_FACTOR, current)
             };
             let pos = b.pos + (vec2(heading.cos(), heading.sin()) * speed + drift) * horn * dt;
             let danger = if b.steering() { f32::INFINITY } else { self.drift_danger(&Boat { pos, heading, ..b.clone() }, horn) };

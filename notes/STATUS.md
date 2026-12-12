@@ -1,6 +1,17 @@
-# Pettu Lighthouse: status (v0.2.0, Preview)
+# Pettu Lighthouse: status (v0.2.1, Preview)
 
 _Updated 2026-12-12._
+
+## v0.2.1: readability polish
+
+Six visual and balance fixes on top of the v0.2.0 loop (no gameplay rule changes otherwise):
+
+- **Bigger, separable boats** (`render::draw_boat`, `render::BOAT_COLORS`, `App::draw_overlays`). Boat sprites are ~2.3× larger (~16×7 world px, ~32 CSS px long on a 412 px phone) with a dark contrasting outer rim, bright ivory/silver hull, angled white sail, V-wake, and per-boat colour (`id % 6`: cyan, amber, emerald, violet, yellow, coral) applied to the deck band, glowing bow lantern halo and 3 alternating stern flag shapes. Collision physics keep `BOAT_RADIUS = 2.0`. The status ring radius is 11.2 world px, the tap hit radius is `max(32 CSS px, 12 × zoom)` (≥64 CSS px diameter), and the focus/lock target box is `≥44×44` CSS px with a dark-haloed gold lock bracket and white-rimmed red `!` danger badge.
+- **Readable harbour and safe channels** (`render::draw_harbor`, `render::draw_channels`, `App::draw_overlays`). The harbour at `(90, 113)` now has twin wooden piers with warm pier lamps, a red boathouse with lit windows, a pulsing golden safe-haven ring, red/green entrance beacons, and a screen-space `"HARBOUR"` badge with a downward glow chevron on the south shore. Each active route draws a 2×2 dotted centreline (gold-tinted when locked, sea-chart cyan otherwise) plus outlined red/green lateral buoys from spawn to harbour — clearly visible outside fog in both modes, smoothly hidden under unlit fog (`fog_cover ≥ 0.30`), and revealed where lit.
+- **Visible, wispy fog banks** (`render::draw_fog`). Fog patches compensate for WebGL render-target + shader alpha compositing so both dark-mode and light-mode fog banks read immediately before lighting as ~45–65 % semi-transparent lighter-than-sea silvery/pearl mist with 5 cloud lobes, broken wispy rim puffs/arcs around the `0.86 × r` rock-hiding boundary, and drifting interior mist streaks. Boats are drawn with dark/bright rims and coloured lanterns so boats in fog stay easy to locate.
+- **Distinct light and dark modes in-canvas** (`web/index.html`, `platform::light_mode`, `render::FRAGMENT`, `ui::Palette`). JS tracks `matchMedia("(prefers-color-scheme: light)")` (including live `change` events and `?theme=light|dark`) and exposes `pettu_light_mode`. Dark mode keeps the stormy night palette; light mode switches the shader and world passes to a Nordic dusk/dawn teal-blue sea, dithered dawn sky/horizon band, lighter twilight granite rocks, island and lighthouse, and switches HUD bars, buttons and modal panels to bright Yearly Labs surfaces with WCAG AA+ dark-navy, burnished-amber and crimson text.
+- **Legible HUD captions** (`src/main.rs`, `src/ui.rs`). Added `NIGHT`/`STORM`, `HOME`, `WRECKS` and `SCORE` counter labels, dynamically measured `OIL` and `%` labels, and enlarged button captions (`far · cheap` / `wide · costly`, `on/off`, `slow`, `park`). Accounting for ProggyClean's ~0.44 cap-height ratio, captions use nominal 28.5–30 px (~12.5–13.2 CSS px ink height) on desktop/tablet (`≥760×700`) and 19.5–22 px (~10 CSS px ink height) on phones without overlap across 360×780, 412×915, 844×390, 820×1180 and 1440×900. `FONT_SIZES` pre-warms `[16, 20, 24, 30, 38, 56]` at DPI-scaled device sizes so the glyph atlas never resizes mid-session.
+- **Easier Daily Storm** (`nights::daily_difficulty`, `sim::World`). Daily Storm (played without run upgrades) now uses 2 fog banks (was 3), 6 flanking + 2 outer rocks (was 8 + 3), max 3 simultaneous boats (was 4), 7.6 s spawn interval (was 7.0 s), 1.9 px/s current (was 2.2), 4 wrecks allowed (was 3), +25 oil tank bonus (145 oil vs 120), and `0.90×` boat speed on Daily only. Run nights 1–5 are unchanged. Validated deterministically across 20 consecutive UTC dates (bot keeper wins with ≤1 wreck; idle keeper loses on wrecks) plus a slower 0.85 s reaction keeper test on `2026-12-11`.
 
 ## v0.2.0: core gameplay rework
 
@@ -144,46 +155,27 @@ synthesised audio and the proprietary licence.
     and dark: loading, title, night 3 in progress (fog + ≥2 boats), upgrade
     picker, run over. Uses `night=3&goal=2&speed=2`.
 
-### Last results
+### Last results (v0.2.1)
 
-- `cargo test`: 15 passed. `cargo clippy --all-targets` and
-  `cargo clippy --target wasm32-unknown-unknown`: 0 warnings.
-- Local e2e (2026-12-12, `python3 -m http.server` on 127.0.0.1:8765): all
-  four suites **PASSED**, run separately (`a11y`, `session`, `daily`,
-  `shots`) because a combined run is longer than the local 10-minute command
-  limit. Console was clean in every context, including the tablet 820×1180
-  passes, with no glBindTexture or deleted-texture warnings. Session: phone
-  and desktop both won night 1 by tapping boats (0 wrecks), picked "Clean
-  wick", and lost idle night 2 on wrecks. Daily: seed 2605881371, hash
-  f243fbe1, identical on both runs (the phone run was idle and lost; the
-  desktop bot got 6 of 7 home and lost). Screenshots were reviewed at all 5
-  viewports in light and dark for HUD/control/panel overlap.
-- **Live e2e** against https://knybbe.github.io/pettu-lighthouse/ (badge
-  `v0.2.0 · 680628d`, cache-busted, after the Pages workflow succeeded):
-  `a11y`, `session`, `daily` and the 10-pass `shots` matrix all **PASSED**,
-  with 0 console/WebGL errors. Daily seed/hash matched locally
-  (2605881371 / f243fbe1). Screenshots are in `shots-020/` (untracked).
+- `cargo test`: 15 passed (including 20-date Daily Storm validation and human-paced keeper check). `cargo clippy --all-targets -- -D warnings` and `cargo clippy --target wasm32-unknown-unknown -- -D warnings`: 0 warnings.
+- Local e2e (`2026-12-12`, SwiftShader):
+  - `a11y` **PASSED**: axe clean on loading, game and error card in both light and dark modes; focus rings verified on title, HUD and pause controls; hidden boat targeting and arrow cycling verified.
+  - `daily` **PASSED**: `?daily=2026-12-11` deterministic across phone and desktop (`seed 2605881371`, `hash e50f8207`); idle phone run lost on 4 wrecks (`2 home ☆☆☆ 0:56`), while the desktop e2e tapper bot won (`7 home ★★☆ 1:25`, 1 wreck, 94 oil left); Share and clipboard toasts verified.
+  - `session` **PASSED**: `412×915` touch and `1440×900` mouse both won night 1 by tapping boats, picked an upgrade, lost idle night 2 on wrecks, stored best run, and restarted via Again.
+  - Night-in-progress screenshots saved and inspected in `shots-021-agy/` across `412×915`, `820×1180` and `1440×900` (plus `360×780` and `844×390`) in light and dark modes with 0 console or `glBindTexture` WebGL errors and no HUD overlaps.
 
 ## Sizes
 
 - wasm (release, `opt-level = "z"`, LTO, strip; no `wasm-opt`):
-  **502,618 bytes raw, 196,664 bytes gzip** (target ≤ 250 KB gzip).
-- `mq_js_bundle.js` 37,407 bytes, `index.html` 21,321 bytes.
+  **516,806 bytes raw, 202,701 bytes gzip** (target ≤ 250 KB gzip).
+- `mq_js_bundle.js` 37,407 bytes, `index.html` 22,066 bytes.
 
 ## Known weaknesses
 
-- Boats are small on tall phones (the 188 px world has to fit 360–412 px of
-  width). The tap hit radius is generous (32 CSS px or 9 world px), but
-  boats sitting close together can be hard to tell apart.
-- Balance has been tuned against the bot keeper and the e2e tapper, not
-  against human playtests. The Daily Storm is fairly hard (the e2e bot
-  brought 6 of 7 boats home and lost).
-- Lit captains follow the fixed channel. "Steer toward the aim point" is
-  only indirect, through what the beam reveals (they avoid visible rocks).
-  Pointing at open sea doesn't redirect a boat.
+- Collision radius (`BOAT_RADIUS = 2.0`) is smaller than the enlarged visual hull/sail (~16×7 world px) so channel clearance and v0.2.0 route geometry stay forgiving; visual hull edges can graze a rock pixel without wrecking if the boat centre stays clear.
+- Balance has been tuned against the bot keeper, a 0.85 s human-paced keeper sim and the e2e tapper, not yet against fresh human playtests of v0.2.1.
+- Lit captains follow the fixed channel. "Steer toward the aim point" is only indirect, through what the beam reveals (they avoid visible rocks). Pointing at open sea doesn't redirect a boat.
 - No boat–boat collisions, and the beam isn't occluded by rocks or islands.
 - The upgrade pool is small (7) and there is no run seed display or replay.
-- The Share text uses emoji. The in-canvas font is ProggyClean, so canvas
-  text sticks to the pre-warmed ASCII + åäö set.
-- The headless e2e runs on SwiftShader. Real mobile GPU frame times are not
-  benchmarked.
+- The Share text uses emoji. The in-canvas font is ProggyClean, so canvas text sticks to the pre-warmed ASCII + åäö set.
+- The headless e2e runs on SwiftShader. Real mobile GPU frame times are not benchmarked.
