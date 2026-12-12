@@ -158,7 +158,11 @@ synthesised audio and the proprietary licence.
   f243fbe1, identical on both runs (the phone run was idle and lost; the
   desktop bot got 6 of 7 home and lost). Screenshots were reviewed at all 5
   viewports in light and dark for HUD/control/panel overlap.
-- Live e2e: see the end of this file.
+- **Live e2e** against https://knybbe.github.io/pettu-lighthouse/ (badge
+  `v0.2.0 · 680628d`, cache-busted, after the Pages workflow succeeded):
+  `a11y`, `session`, `daily` and the 10-pass `shots` matrix all **PASSED**,
+  with 0 console/WebGL errors. Daily seed/hash matched locally
+  (2605881371 / f243fbe1). Screenshots are in `shots-020/` (untracked).
 
 ## Sizes
 
